@@ -182,12 +182,47 @@ export function decideNewWindow({window, pins, held, remember, closed, setupKey}
 }
 
 /**
+ * Which pin each window goes to. A window that holds a pin of this setup
+ * keeps it; the others are matched to the pins nobody holds, as a new
+ * window is (see assignPins). Held pins are claimed for all windows
+ * before any is matched, so a match never takes a pin a later window
+ * holds. Windows with neither are left out. No pin goes to two windows:
+ * of two windows holding the same pin, the first keeps it.
+ *
+ * @param {Array<{key: string, wmClass: string|null, title: string|null,
+ *   heldPinId: string|null}>} windows oldest first; heldPinId is the pin
+ *   the window holds in this setup (an id of a removed pin counts as none)
+ * @param {Array<object>} pins pins of the setup
+ * @param {Set<string>} held ids of pins that windows not in `windows` hold
+ * @returns {Array<{key: string, pin: object}>} in the order of `windows`
+ */
+export function planPins(windows, pins, held = new Set()) {
+    const byId = new Map(pins.map(p => [p.id, p]));
+    const taken = new Set(held);
+    const result = new Map();
+    const unmatched = [];
+
+    for (const w of windows) {
+        const heldPin = w.heldPinId ? byId.get(w.heldPinId) : null;
+        if (heldPin && !taken.has(heldPin.id)) {
+            taken.add(heldPin.id);
+            result.set(w.key, heldPin);
+        } else {
+            unmatched.push(w);
+        }
+    }
+    for (const [key, pin] of assignPins(unmatched, pins, taken))
+        result.set(key, pin);
+    return windows.filter(w => result.has(w.key)).map(w => ({key: w.key, pin: result.get(w.key)}));
+}
+
+/**
  * Where open windows go after switching to a setup.
  *
  * A window that has been in this setup before goes back to where it was
- * last. Otherwise, a window that holds a pin of this setup goes to it, and
- * the remaining windows are matched to the free pins (see assignPins).
- * Windows with neither are left where they are.
+ * last, and keeps the pin it holds there for itself. The other windows go
+ * to their pin (see planPins). Windows with neither are left where they
+ * are.
  *
  * @param {Array<{key: string, wmClass: string|null, title: string|null,
  *   spot: object|null, heldPinId: string|null}>} windows oldest first;
@@ -198,28 +233,11 @@ export function decideNewWindow({window, pins, held, remember, closed, setupKey}
  *   pin?: object}>}
  */
 export function planRestore(windows, pins) {
-    const byId = new Map(pins.map(p => [p.id, p]));
-    const plan = [];
-    const held = new Set();
-    const unmatched = [];
-
-    for (const w of windows) {
-        const heldPin = w.heldPinId ? byId.get(w.heldPinId) : null;
-        if (heldPin)
-            held.add(heldPin.id);
-        if (w.spot)
-            plan.push({key: w.key, kind: 'remembered', spot: w.spot});
-        else if (heldPin)
-            plan.push({key: w.key, kind: 'pin', spot: heldPin, pin: heldPin});
-        else
-            unmatched.push(w);
-    }
-
-    const assigned = assignPins(unmatched, pins, held);
-    for (const w of unmatched) {
-        const pin = assigned.get(w.key);
-        if (pin)
-            plan.push({key: w.key, kind: 'pin', spot: pin, pin});
-    }
-    return plan;
+    const remembered = windows.filter(w => w.spot);
+    const held = new Set(remembered.map(w => w.heldPinId).filter(Boolean));
+    return [
+        ...remembered.map(w => ({key: w.key, kind: 'remembered', spot: w.spot})),
+        ...planPins(windows.filter(w => !w.spot), pins, held)
+            .map(({key, pin}) => ({key, kind: 'pin', spot: pin, pin})),
+    ];
 }

@@ -16,7 +16,14 @@ import {Indicator} from './shell/indicator.js';
 import {Logger} from './shell/log.js';
 import {Store, defaultStatePath} from './shell/store.js';
 
-const KEYBINDING = 'pin-window';
+/** The shortcuts, by their key in the settings schema. */
+const SHORTCUTS = {
+    'pin-window': ext => ext._pinFromShortcut(),
+    'put-windows-on-pins': ext => ext._putWindowsOnPinsFromShortcut(),
+    'put-window-on-pin': ext => ext._putWindowOnPinFromShortcut(),
+};
+
+const SETTLING_LABEL = 'Monitors are changing';
 
 export default class WindowPins {
     /** @param {import('resource:///org/gnome/shell/extensions/extension.js').Extension} extension */
@@ -28,7 +35,7 @@ export default class WindowPins {
     // "unlock-dialog"): docking and undocking often happen while the
     // screen is locked, and GNOME would otherwise disable the extension
     // exactly then. On the lock screen only the window tracking runs; the
-    // panel menu and the shortcut exist only in the user session.
+    // panel menu and the shortcuts exist only in the user session.
     enable() {
         this._settings = this._extension.getSettings();
         this._logger = new Logger(this._settings);
@@ -64,16 +71,19 @@ export default class WindowPins {
             return;
         this._indicator = new Indicator(this._engine, () => this._pinFocused());
         Main.panel.addToStatusArea(this._extension.uuid, this._indicator);
-        Main.wm.addKeybinding(KEYBINDING, this._settings,
-            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
-            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
-            () => this._pinFromShortcut());
+        for (const [name, run] of Object.entries(SHORTCUTS)) {
+            Main.wm.addKeybinding(name, this._settings,
+                Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+                Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
+                () => run(this));
+        }
     }
 
     _removeUi() {
         if (!this._indicator)
             return;
-        Main.wm.removeKeybinding(KEYBINDING);
+        for (const name of Object.keys(SHORTCUTS))
+            Main.wm.removeKeybinding(name);
         this._indicator.destroy();
         this._indicator = null;
     }
@@ -87,12 +97,39 @@ export default class WindowPins {
         return {win, result};
     }
 
-    // The shortcut gives no other sign that it worked, so it shows an
-    // OSD on the window's monitor (or the current one).
+    // The shortcuts give no other sign that they worked, so each shows an
+    // OSD: on the monitor of the window it acted on, otherwise the current
+    // one.
+    _showOsd(monitor, label) {
+        Main.osdWindowManager.showOne(monitor ?? global.display.get_current_monitor(),
+            Gio.ThemedIcon.new('view-pin-symbolic'), label, null);
+    }
+
     _pinFromShortcut() {
         const {win, result} = this._pinFocused();
         const label = !result ? "Can't pin this window" : result.moved ? 'Pin moved' : 'Pinned';
-        const monitor = result ? win.get_monitor() : global.display.get_current_monitor();
-        Main.osdWindowManager.showOne(monitor, Gio.ThemedIcon.new('view-pin-symbolic'), label, null);
+        this._showOsd(result ? win.get_monitor() : null, label);
+    }
+
+    _putWindowsOnPinsFromShortcut() {
+        if (this._engine.settling) {
+            this._showOsd(null, SETTLING_LABEL);
+            return;
+        }
+        const count = this._engine.putWindowsOnPins();
+        this._showOsd(null, count === 0 ? 'No pinned windows here'
+            : count === 1 ? 'Put 1 window on its pin'
+                : `Put ${count} windows on their pins`);
+    }
+
+    _putWindowOnPinFromShortcut() {
+        if (this._engine.settling) {
+            this._showOsd(null, SETTLING_LABEL);
+            return;
+        }
+        const put = this._engine.putWindowOnPin(this._engine.focusedWindow());
+        if (!put)
+            this._logger.debug('put on its pin: no app window, or it has no pin in this setup');
+        this._showOsd(put?.monitor ?? null, put ? 'Put on its pin' : 'No pin for this window');
     }
 }

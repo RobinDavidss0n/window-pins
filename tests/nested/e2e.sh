@@ -418,7 +418,11 @@ ev "Main.sessionMode.pushMode('unlock-dialog')" > /dev/null
 sleep 1
 expect_eq "state while locked" "$(ev "Main.extensionManager.lookup('$WP_UUID').state")" "1"
 expect_eq "indicator while locked" "$(ev "String(Boolean(Main.panel.statusArea['$WP_UUID']))")" '"false"'
-expect_eq "shortcut while locked" "$(ev "String(Boolean(Main.wm._allowedKeybindings['pin-window']))")" '"false"'
+shortcuts_registered() {
+    ev "['pin-window', 'put-windows-on-pins', 'put-window-on-pin']
+        .map(name => Boolean(Main.wm._allowedKeybindings[name])).join(' ')"
+}
+expect_eq "shortcuts while locked" "$(shortcuts_registered)" '"false false false"'
 gjs -m "$here/display.js" only Meta-0 > /dev/null
 settle
 expect_win "Alpha one" 0 100 500 400 300
@@ -427,7 +431,7 @@ settle
 ev "Main.sessionMode.popMode('unlock-dialog')" > /dev/null
 sleep 1
 expect_eq "indicator after unlock" "$(ev "String(Boolean(Main.panel.statusArea['$WP_UUID']))")" '"true"'
-expect_eq "shortcut after unlock" "$(ev "String(Boolean(Main.wm._allowedKeybindings['pin-window']))")" '"true"'
+expect_eq "shortcuts after unlock" "$(shortcuts_registered)" '"true true true"'
 expect_win "Alpha one" 1 2100 200 400 300
 
 step "overlapping windows keep their stacking order across a monitor switch"
@@ -471,7 +475,8 @@ labels=$(ev "(() => { const i = Main.panel.statusArea['$WP_UUID']; i.menu.open(f
   const walk = a => { if (a instanceof imports.gi.St.Label && a.text) t.push(a.text); a.get_children().forEach(walk); };
   walk(i.menu.box); i.menu.close(false); return JSON.stringify(t); })()")
 echo "   menu: $labels"
-[[ $labels == *'Alpha two'* && $labels == *'Pin this window here'* && $labels == *'Remember closed windows'* ]] &&
+[[ $labels == *'Alpha two'* && $labels == *'Pin this window here'* && $labels == *'Put windows on their pins'* &&
+    $labels == *'Remember closed windows'* ]] &&
     echo "   ok: menu content" || { echo "   FAIL: menu content"; fails=$((fails + 1)); }
 
 # The pin item names the focused window, as of when the menu opens.
@@ -534,6 +539,95 @@ ev "$EXT._pinFromShortcut()" > /dev/null
 expect_eq "OSD without a window to pin" "$(osd_text "$(ev 'global.display.get_current_monitor()')")" "\"Can't pin this window\""
 ev "$ENGINE.removePin($ENGINE.pinsFor($ENGINE.currentSetup.key).find(p => p.title === 'Alpha one').id)" > /dev/null
 
+# The shortcuts are pressed on a virtual keyboard, so their default keys in
+# the schema are what is tested. The only other pin of this setup now is
+# "Alpha two", with Exact title on and its window closed: "Alpha one" and
+# "Alpha three" must not take it. "Beta y" holds a removed pin.
+step "put windows on their pins: Super+Ctrl+Alt+P for all, Super+Ctrl+Shift+P for the focused one"
+put_all() { press_keys Super_L Control_L Alt_L p; sleep 0.3; }
+put_focused() { press_keys Super_L Control_L Shift_L p; sleep 0.3; }
+current_osd() { osd_text "$(ev 'global.display.get_current_monitor()')"; }
+held_pin_title() {
+    with_win "$1" "const id = $ENGINE._state.openWindows[String(w.get_stable_sequence())].pins[$ENGINE.currentSetup.key];
+        return $ENGINE.pinsFor($ENGINE.currentSetup.key).find(p => p.id === id)?.title ?? 'none'"
+}
+pids+=("$(open_app org.example.Put 'Put one' 'Put two' 'Put spare')")
+pids+=("$(open_app org.example.Loose 'Loose one')")
+settle
+move "Put one" 2100 150 400 300
+move "Put two" 300 600 450 300
+move "Put spare" 700 100 400 300
+move "Loose one" 800 450 400 300
+sleep 1
+expect_eq "pin made" "$(pin_window 'Put one')" '"Put one"'
+expect_eq "pin made" "$(pin_window 'Put two')" '"Put two"'
+put_one_rect=$(saved_rect "Put one")
+put_two_rect=$(saved_rect "Put two")
+put_one_frame=$(frame_flags "Put one")
+put_two_frame=$(frame_flags "Put two")
+spare_frame=$(frame_flags "Put spare")
+loose_frame=$(frame_flags "Loose one")
+alpha_one_frame=$(frame_flags "Alpha one")
+alpha_three_frame=$(frame_flags "Alpha three")
+move "Put one" 500 100 400 300
+move "Put two" 2300 500 450 300
+sleep 1.5
+expect_eq "the move off its pin is recorded" \
+    "$([[ $(saved_rect 'Put one') != "$put_one_rect" ]] && echo yes)" yes
+log_mark=$(wc -l < "$work/shell.log")
+put_all
+expect_eq "OSD" "$(current_osd)" '"Put 2 windows on their pins"'
+settle
+expect_eq "Put one back on its pin" "$(frame_flags 'Put one')" "$put_one_frame"
+expect_eq "Put two back on its pin" "$(frame_flags 'Put two')" "$put_two_frame"
+expect_eq "Put one's spot recorded on its pin" "$(saved_rect 'Put one')" "$put_one_rect"
+expect_eq "Put two's spot recorded on its pin" "$(saved_rect 'Put two')" "$put_two_rect"
+tail -n +"$((log_mark + 1))" "$work/shell.log" | grep -a -q 'recorded org.example.Put "Put one"' &&
+    echo "   ok: recorded once found on its pin" || { echo "   FAIL: not recorded"; fails=$((fails + 1)); }
+expect_eq "Put spare (both pins of its app held) untouched" "$(frame_flags 'Put spare')" "$spare_frame"
+expect_eq "Put spare holds no pin" "$(held_pin_title 'Put spare')" '"none"'
+expect_eq "Loose one (no pin) untouched" "$(frame_flags 'Loose one')" "$loose_frame"
+expect_eq "Alpha one (only an exact-title pin) untouched" "$(frame_flags 'Alpha one')" "$alpha_one_frame"
+expect_eq "Alpha three untouched" "$(frame_flags 'Alpha three')" "$alpha_three_frame"
+
+move "Put one" 500 100 400 300
+move "Put two" 2300 500 450 300
+sleep 1.5
+with_win "Put two" "w.activate(global.get_current_time()); return 'ok'" > /dev/null
+sleep 0.5
+put_focused
+expect_eq "OSD on the pin's monitor" "$(osd_text 0)" '"Put on its pin"'
+settle
+expect_eq "the focused window is back on its pin" "$(frame_flags 'Put two')" "$put_two_frame"
+expect_eq "its spot recorded on its pin" "$(saved_rect 'Put two')" "$put_two_rect"
+expect_eq "the other pinned window is left where it is" "$(frame_flags 'Put one')" '"0 500 100 400 300 0"'
+with_win "Loose one" "w.activate(global.get_current_time()); return 'ok'" > /dev/null
+sleep 0.5
+put_focused
+expect_eq "OSD for a window without a pin" "$(current_osd)" '"No pin for this window"'
+settle 1
+expect_eq "Loose one untouched" "$(frame_flags 'Loose one')" "$loose_frame"
+
+step "the menu item: a window without a pin of its own takes a free pin by title"
+close_win "Put one"
+sleep 1
+menu_put() {
+    ev "(() => { const i = Main.panel.statusArea['$WP_UUID']; i.menu.open(false);
+      const sensitive = i._putItem.sensitive; if (sensitive) i._putItem.activate(null);
+      i.menu.close(false); return String(sensitive); })()"
+}
+expect_eq "menu item enabled" "$(menu_put)" '"true"'
+settle
+expect_eq "Put spare on the free pin of Put one" "$(frame_flags 'Put spare')" "$put_one_frame"
+expect_eq "Put spare holds that pin" "$(held_pin_title 'Put spare')" '"Put one"'
+expect_eq "Put two still on its own pin" "$(frame_flags 'Put two')" "$put_two_frame"
+expect_eq "Put spare's spot recorded on the pin" "$(saved_rect 'Put spare')" "$put_one_rect"
+for title in "Put two" "Put spare" "Loose one"; do close_win "$title"; done
+for title in "Put one" "Put two"; do
+    ev "$ENGINE.removePin($ENGINE.pinsFor($ENGINE.currentSetup.key).find(p => p.title === '$title').id)" > /dev/null
+done
+sleep 1
+
 step "reload a new version without restarting the shell"
 ext_dir="$work/data/gnome-shell/extensions/$WP_UUID"
 # Always the nested shell's extension directory and log, never the user's.
@@ -568,7 +662,7 @@ expect_eq "panel indicators of window-pins" \
     "$(ev "String(Main.panel.get_children().flatMap(box => box.get_children())
         .map(c => c.get_first_child()?.constructor.\$gtype.name ?? '')
         .filter(n => n.startsWith('WindowPins_Indicator') || n.includes('indicator_Indicator')).length)")" '"1"'
-expect_eq "the shortcut is registered" "$(ev "String(Boolean(Main.wm._allowedKeybindings['pin-window']))")" '"true"'
+expect_eq "the shortcuts are registered" "$(shortcuts_registered)" '"true true true"'
 recorded_before=$(grep -a -c 'recorded org.example.Alpha "Alpha one"' "$work/shell.log")
 move "Alpha one" 2110 210 400 300
 sleep 1.5

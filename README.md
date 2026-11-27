@@ -18,15 +18,18 @@ setup.
 - **Pins.** "Pin this window here" remembers an app window's place in the
   current setup. A new window of that app opening in that setup goes to
   the pin, and so does the pinned window when you switch back to the
-  setup.
+  setup and it has no place of its own there yet. A window you moved
+  away from its pin stays where you put it, until you ask: a shortcut or
+  the menu puts the windows back on their pins.
 - **Remember closed windows** (per app, off by default). For the apps you
   switch it on for, a window that closes leaves its places behind, and
   the next window of that app opens there.
 
 It does not fight other extensions or the user: a window is placed once
-when it opens and once per switch of setup, checked once it has settled
-(and placed again once if it did not stay there; after a monitor change
-also when it was in place already), and never corrected after that. A
+when it opens, once per switch of setup and when you ask to put windows
+on their pins, checked once it has settled (and placed again once if it
+did not stay there; after a monitor change or on request also when it
+was in place already), and never corrected after that. A
 move by a shortcut or another extension in the second or two before
 that check is undone once; a mouse drag is not. Tiling and centering
 extensions keep working as before.
@@ -100,6 +103,9 @@ The pin icon in the top bar opens the menu:
 - **Pin this window here** pins the focused window at its current place,
   for the current setup. Pinning a window that already has a pin in this
   setup moves that pin.
+- **Put windows on their pins** puts every open window that has a pin in
+  this setup on it (see "Putting windows on their pins" below). Windows
+  without a pin here are not touched.
 - The pins of the current setup, and under **Pins in other setups** those
   of the other setups. Each has a remove button and an **Exact title**
   switch (off by default): with it on, the pin only takes a window whose
@@ -107,8 +113,38 @@ The pin icon in the top bar opens the menu:
 - **Remember closed windows**: a switch per app, for apps with open
   windows and apps already switched on.
 
-The shortcut **Super+Ctrl+P** pins the focused window here, like the menu
-item, and briefly shows "Pinned", "Pin moved" or "Can't pin this window".
+Shortcuts:
+
+- **Super+Ctrl+P** pins the focused window here, like the menu item, and
+  briefly shows "Pinned", "Pin moved" or "Can't pin this window".
+- **Super+Ctrl+Alt+P** puts every window that has a pin in this setup on
+  it, like the menu item, and shows "Put 3 windows on their pins" (the
+  number of windows) or "No pinned windows here".
+- **Super+Ctrl+Shift+P** puts the focused window on its pin, and shows
+  "Put on its pin" or "No pin for this window".
+
+While the monitors are changing, the two put shortcuts do nothing and
+show "Monitors are changing"; the windows are put back once the layout
+has settled anyway.
+
+### Putting windows on their pins
+
+Which pin a window goes to: the pin it holds in this setup (the one it
+was pinned with, or put on before). A window that holds none takes a
+free pin the way a new window does (see below: same title first, then
+the most similar title, never a pin another open window holds, and pins
+with **Exact title** on only by their exact title). Windows that hold a
+pin keep it first, so two windows never get the same pin. New windows
+still waiting for their title to settle are left to be placed as new
+windows, except the focused one with Super+Ctrl+Shift+P: it goes to its
+pin at once.
+
+Each window put on its pin, also one that is there already, is checked
+the same way as after a monitor change (see below), and its place is
+remembered once it is found on its pin.
+
+Two alike windows of one app that hold no pin, two Gmail windows say,
+may get each other's pin, as when they open.
 
 ### How windows are placed
 
@@ -135,8 +171,9 @@ tile it again. A pin made on a tiled window keeps that half too. Apps
 often resize a window on a workspace you are not looking at only once
 that workspace is shown; such a window is maximized vertically then.
 
-Every window window-pins moves (here, or when a new window opens), and
-every window of steps 1 and 2 that was on its spot already, is checked
+Every window window-pins moves (here, when a new window opens, or when
+you put windows on their pins), and every window of steps 1 and 2 or put
+on its pin that was on its spot already, is checked
 once it is on the workspace that is shown and has not moved for a
 second. Some apps move or resize their windows again on their own,
 after a monitor change some only once the window's workspace is shown,
@@ -176,7 +213,7 @@ taskbar, popups and the desktop icons window are ignored.
 GNOME turns extensions off on the lock screen, and docking or undocking
 often happens while the screen is locked. window-pins therefore keeps
 running on the lock screen (session mode `unlock-dialog`), but only its
-window tracking: the panel menu and the shortcut are removed while
+window tracking: the panel menu and the shortcuts are removed while
 locked.
 
 ## Files
@@ -196,7 +233,13 @@ journalctl --user -f -o cat | grep '\[window-pins\]'
 ```
 
 It logs setup changes and which window was moved where and why. The
-shortcut is the `pin-window` key in the same schema.
+shortcuts are the keys `pin-window`, `put-windows-on-pins` and
+`put-window-on-pin` in the same schema; to rebind one, for example:
+
+```sh
+gsettings --schemadir ~/.local/share/gnome-shell/extensions/window-pins@robindavidss0n.github.io/schemas \
+    set org.gnome.shell.extensions.window-pins put-window-on-pin "['<Super><Control><Shift>o']"
+```
 
 ## Development
 

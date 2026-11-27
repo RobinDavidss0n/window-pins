@@ -6,8 +6,10 @@ import {assignMonitorIds, defaultSetupName, logicalMonitorId, monitorBaseId, set
     from '../src/lib/setup.js';
 import {atSpot, landedAt, sameRect, toAbsolute, toRelative} from '../src/lib/geometry.js';
 import {isAppWindow} from '../src/lib/filter.js';
-import {assignPins, chooseClosedSpot, decideNewWindow, exactTitlePinsSkipped, planRestore, titleSimilarity, titlesAlike}
-    from '../src/lib/matching.js';
+import {
+    assignPins, chooseClosedSpot, decideNewWindow, exactTitlePinsSkipped, planPins, planRestore,
+    titleSimilarity, titlesAlike,
+} from '../src/lib/matching.js';
 import {MonitorSettler, PlacementCheck, QuietTimer} from '../src/lib/timing.js';
 import {
     CLOSED_MAX_AGE_MS, addClosedEntries, closeStaleOpenWindows, emptyState, heldPinIds, newPinId,
@@ -356,6 +358,60 @@ test('restore: remembered spot first, then held pin, then free pins', () => {
     eq(byKey['2'].pin.id, 'b');
     eq(byKey['3'].pin.id, 'c');
     eq(byKey['4'], undefined);
+});
+
+test('restore: a remembered window keeps its pin from the others; a removed pin counts as none', () => {
+    const pins = [pin('a', 'chrome', 'Mail'), pin('b', 'chrome', 'Cal')];
+    const plan = planRestore([
+        {key: '1', wmClass: 'chrome', title: 'x', spot: spot('remembered'), heldPinId: 'a'},
+        {key: '2', wmClass: 'chrome', title: 'Mail', spot: null, heldPinId: 'gone'},
+    ], pins);
+    eq(plan.map(p => [p.key, p.kind, p.pin?.id]), [['1', 'remembered', null], ['2', 'pin', 'b']]);
+});
+
+const win = (key, wmClass, title, heldPinId = null) => ({key, wmClass, title, heldPinId});
+const pinsOf = plan => plan.map(p => [p.key, p.pin.id]);
+
+test('put on pins: held pins first, then matching for the rest', () => {
+    const pins = [pin('a', 'chrome', 'Mail - Work'), pin('b', 'chrome', 'Calendar - Work'),
+        pin('c', 'code', 'proj')];
+    // Window 1's title matches pin a exactly, but window 2 holds it.
+    const plan = planPins([
+        win('1', 'chrome', 'Mail - Work'),
+        win('2', 'chrome', 'Something else', 'a'),
+        win('3', 'code', 'other', 'c'),
+    ], pins);
+    eq(pinsOf(plan), [['1', 'b'], ['2', 'a'], ['3', 'c']]);
+});
+
+test('put on pins: windows without a pin are left out; no pin is given twice', () => {
+    const pins = [pin('a', 'chrome', 'Mail')];
+    const plan = planPins([
+        win('1', 'chrome', 'Mail', 'a'),
+        win('2', 'chrome', 'Mail', 'a'),
+        win('3', 'chrome', 'Mail'),
+        win('4', 'term', 'shell'),
+        win('5', null, 'Mail'),
+    ], pins);
+    eq(pinsOf(plan), [['1', 'a']]);
+});
+
+test('put on pins: pins held by windows outside the plan are not given', () => {
+    const pins = [pin('a', 'chrome', 'Mail'), pin('b', 'chrome', 'Cal')];
+    eq(pinsOf(planPins([win('1', 'chrome', 'Mail')], pins, new Set(['a']))), [['1', 'b']]);
+    eq(pinsOf(planPins([win('1', 'chrome', 'Mail', 'a')], pins, new Set(['a', 'b']))), []);
+});
+
+test('put on pins: an exact-title pin is only matched by its title, but kept by its holder', () => {
+    const exact = {...pin('a', 'obsidian', 'NOTE - work'), exactTitle: true};
+    eq(pinsOf(planPins([win('1', 'obsidian', 'Todo - work')], [exact])), []);
+    eq(pinsOf(planPins([win('1', 'obsidian', 'NOTE - work')], [exact])), [['1', 'a']]);
+    eq(pinsOf(planPins([win('1', 'obsidian', 'Todo - work', 'a')], [exact])), [['1', 'a']]);
+});
+
+test('put on pins: a removed held pin falls back to matching', () => {
+    const pins = [pin('b', 'chrome', 'Cal')];
+    eq(pinsOf(planPins([win('1', 'chrome', 'Mail', 'gone')], pins)), [['1', 'b']]);
 });
 
 // --- timing.js --------------------------------------------------------------

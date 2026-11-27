@@ -1,14 +1,15 @@
 // The core: follows windows and the monitor layout, records where windows
 // are per setup, and places windows on pins and remembered spots.
 //
-// A window is placed once when it opens, and once each time the monitor
-// layout settles. A placed window, and after a layout change also one that
-// was already on its spot, is checked once it has settled on the shown
+// A window is placed once when it opens, once each time the monitor
+// layout settles, and when the user asks to put windows on their pins. A
+// placed window, and after a layout change or on request also one that was
+// already on its spot, is checked once it has settled on the shown
 // workspace and placed again once if it is not on its spot; until then
 // where it is is not recorded. Apart from that it is never corrected:
 // moves by the user, GNOME or other extensions are recorded, not undone.
 
-import {decideNewWindow, exactTitlePinsSkipped, planRestore} from '../lib/matching.js';
+import {decideNewWindow, exactTitlePinsSkipped, planPins, planRestore} from '../lib/matching.js';
 import {defaultSetupName} from '../lib/setup.js';
 import {
     addClosedEntries, closeStaleOpenWindows, heldPinIds, newPinId, normalizeState, pruneState,
@@ -359,34 +360,17 @@ export class Engine {
             `setup "${setup.name}" [${setupKey}]`);
 
         const entries = this._trackedEntries();
-        const windows = entries.map(entry => {
-            const mem = this._memoryOf(entry);
-            return {
-                key: entry.key,
-                wmClass: entry.win.get_wm_class(),
-                title: entry.win.get_title(),
-                spot: mem.spots[setupKey] ?? null,
-                heldPinId: mem.pins[setupKey] ?? null,
-            };
-        });
+        const windows = this._planWindows(entries, setupKey);
         const plan = planRestore(windows, this._pinsFor(setupKey));
         for (const item of plan) {
-            const entry = this._windows.get(item.key);
-            if (item.kind === 'pin')
-                this._memoryOf(entry).pins[setupKey] = item.pin.id;
-            const result = this._apply(entry, item.spot, {checkAlreadyThere: true});
-            const why = item.kind === 'pin' ? 'its pin' : 'where it was last in this setup';
-            this._log.debug(`${result}: ${describeWindow(entry.win)} -> ` +
-                `${describeSpot(item.spot, this._layout)} (${why})`);
+            this._placePlanned(this._windows.get(item.key), item.spot, item.pin ?? null,
+                item.kind === 'pin' ? 'its pin' : 'where it was last in this setup');
         }
         const placed = new Set(plan.map(item => item.key));
         this._restoreStacking(placed);
         const taken = new Set([...plan.filter(item => item.pin).map(item => item.pin.id),
             ...windows.map(w => w.heldPinId).filter(Boolean)]);
-        for (const entry of entries) {
-            if (!placed.has(entry.key))
-                this._logExactTitleSkips(entry.win, taken);
-        }
+        this._logExactTitleSkipsOf(entries, placed, taken);
         this._log.debug(`${entries.length - plan.length} window(s) without a spot in this setup left alone`);
 
         // New windows whose title settled while the layout was changing.
@@ -422,6 +406,45 @@ export class Engine {
             }
         }
         this._log.debug(`restored the stacking order of ${raised.length} window(s)`);
+    }
+
+    /** What planRestore and planPins need to know of followed windows. */
+    _planWindows(entries, setupKey) {
+        return entries.map(entry => {
+            const mem = this._memoryOf(entry);
+            return {
+                key: entry.key,
+                wmClass: entry.win.get_wm_class(),
+                title: entry.win.get_title(),
+                spot: mem.spots[setupKey] ?? null,
+                heldPinId: mem.pins[setupKey] ?? null,
+            };
+        });
+    }
+
+    /**
+     * Put a window on the spot a plan gave it (a restore, or putting
+     * windows on their pins). It is checked also when it is there already:
+     * clients and other extensions may still move it. With a pin, the
+     * window holds that pin in this setup from now on.
+     *
+     * @returns {'moved'|'already-there'|'no-monitor'|'not-movable'}
+     */
+    _placePlanned(entry, spot, pin, why) {
+        if (pin)
+            this._memoryOf(entry).pins[this._layout.key] = pin.id;
+        const result = this._apply(entry, spot, {checkAlreadyThere: true});
+        this._log.debug(`${result}: ${describeWindow(entry.win)} -> ` +
+            `${describeSpot(spot, this._layout)} (${why})`);
+        return result;
+    }
+
+    /** Log the exact-title pins skipped for the windows a plan left out. */
+    _logExactTitleSkipsOf(entries, planned, taken) {
+        for (const entry of entries) {
+            if (!planned.has(entry.key))
+                this._logExactTitleSkips(entry.win, taken);
+        }
     }
 
     _logExactTitleSkips(win, taken) {
@@ -605,15 +628,8 @@ export class Engine {
         const entry = this._track(win, 'tracked');
         // Pinned where it is now: a placement in flight would move it away.
         dropPlacement(win);
-        if (entry.phase === 'waiting') {
-            // Pinned before it was placed: it stays where the user has it.
-            entry.waiter.cancel();
-            if (entry.shownId)
-                win.disconnect(entry.shownId);
-            entry.shownId = 0;
-            entry.waiter = null;
-            entry.phase = 'tracked';
-        }
+        // Pinned before it was placed: it stays where the user has it.
+        this._stopWaiting(entry);
         const setupKey = this._layout.key;
         const mem = this._memoryOf(entry);
         const spot = readSpot(win, this._layout, mem.spots[setupKey] ?? null);
@@ -639,6 +655,84 @@ export class Engine {
             `${describeSpot(spot, this._layout)} in setup "${this.currentSetup.name}"`);
         this._saveNow();
         return {pin, moved};
+    }
+
+    /**
+     * End the wait of a new window for its title to settle: the user acts
+     * on it before it was placed, which replaces its placement as a new
+     * window. A followed window that is not new is left as it is.
+     */
+    _stopWaiting(entry) {
+        if (entry.phase !== 'waiting')
+            return;
+        entry.waiter.cancel();
+        if (entry.shownId)
+            entry.win.disconnect(entry.shownId);
+        entry.shownId = 0;
+        entry.waiter = null;
+        entry.ready = false;
+        entry.phase = 'tracked';
+    }
+
+    /**
+     * Put the followed windows that have a pin in the current setup on
+     * it; the others are left alone. Which pin: see planPins. Each window
+     * is checked once it has settled, also when it is on its pin already,
+     * and its spot is recorded once it is found there (see _apply).
+     *
+     * Nothing happens while the monitor layout is changing: the restore
+     * after it places the windows for the new layout.
+     *
+     * @returns {number} how many windows were put on their pin
+     */
+    putWindowsOnPins() {
+        return this._putOnPins(this._trackedEntries()).length;
+    }
+
+    /**
+     * Put one window on its pin in the current setup, like
+     * putWindowsOnPins. A new window whose title has not settled yet is
+     * put on its pin now, and not placed again as a new window.
+     *
+     * @returns {{pin: object, monitor: number}|null} the pin and the index
+     *   of its monitor; null when the window has no pin here, cannot be
+     *   put on it, or the monitor layout is changing
+     */
+    putWindowOnPin(win) {
+        if (!win || this._settler.settling || !isTrackable(win))
+            return null;
+        const [put] = this._putOnPins([this._track(win, 'tracked')]);
+        if (!put)
+            return null;
+        return {pin: put.pin, monitor: this._layout.monitors.find(m => m.id === put.pin.monitor).index};
+    }
+
+    /**
+     * @param {Entry[]} entries oldest first
+     * @returns {Array<{entry: Entry, pin: object}>} the windows put on
+     *   their pin (moved there, or found there)
+     */
+    _putOnPins(entries) {
+        if (this._settler.settling)
+            return [];
+        const setupKey = this._layout.key;
+        const planned = new Set(entries.map(entry => entry.key));
+        const others = new Set([...this._windows.keys()].filter(key => !planned.has(key)));
+        const held = heldPinIds(this._state, setupKey, others);
+        const plan = planPins(this._planWindows(entries, setupKey), this._pinsFor(setupKey), held);
+        const put = [];
+        for (const {key, pin} of plan) {
+            const entry = this._windows.get(key);
+            this._stopWaiting(entry);
+            const result = this._placePlanned(entry, pin, pin, 'its pin, on request');
+            if (result === 'moved' || result === 'already-there')
+                put.push({entry, pin});
+        }
+        const taken = new Set([...held, ...plan.map(item => item.pin.id)]);
+        this._logExactTitleSkipsOf(entries, new Set(plan.map(item => item.key)), taken);
+        this._log.debug(`put ${put.length} of ${entries.length} window(s) on their pins on request`);
+        this._saveSoon();
+        return put;
     }
 
     removePin(id) {

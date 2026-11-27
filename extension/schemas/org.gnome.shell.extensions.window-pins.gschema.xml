@@ -7,6 +7,16 @@
       <summary>Pin the focused window here</summary>
       <description>Pins the focused window at its current place for the current monitor setup.</description>
     </key>
+    <key name="put-windows-on-pins" type="as">
+      <default><![CDATA[['<Super><Control><Alt>p']]]></default>
+      <summary>Put windows on their pins</summary>
+      <description>Puts every open window that has a pin in the current monitor setup on it. Other windows are left alone.</description>
+    </key>
+    <key name="put-window-on-pin" type="as">
+      <default><![CDATA[['<Super><Control><Shift>p']]]></default>
+      <summary>Put the focused window on its pin</summary>
+      <description>Puts the focused window on its pin in the current monitor setup.</description>
+    </key>
     <key name="debug" type="b">
       <default>false</default>
       <summary>Log decisions to the journal</summary>
