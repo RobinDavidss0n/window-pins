@@ -274,6 +274,61 @@ show_workspace 0
 close_win "Drift one"
 sleep 1
 
+# Windows on A stay where they are when B goes off and on, so the restore
+# finds them on their spots. They are moved from outside afterwards: one on
+# the shown workspace right after the restore (like tiling extensions that
+# are restarted on resume), one on hidden workspace 1 right after that
+# workspace is shown (like Chrome app windows). Neither move may be
+# recorded; both windows are placed back once.
+step "windows already on their spot after a monitor change are checked too, and placed back when moved"
+pids+=("$(open_app org.example.Steady 'Steady shown' 'Steady hidden')")
+settle
+move "Steady shown" 700 300 500 400
+move "Steady hidden" 200 200 500 400
+with_win "Steady hidden" "w.change_workspace_by_index(1, false); return 'ok'" > /dev/null
+sleep 1
+steady_shown_rect=$(saved_rect "Steady shown")
+steady_shown_frame=$(frame_flags "Steady shown")
+steady_hidden_rect=$(saved_rect "Steady hidden")
+steady_hidden_frame=$(frame_flags "Steady hidden")
+gjs -m "$here/display.js" only Meta-0 > /dev/null
+settle
+log_mark=$(wc -l < "$work/shell.log")
+gjs -m "$here/display.js" all > /dev/null
+for _ in $(seq 50); do
+    tail -n +"$((log_mark + 1))" "$work/shell.log" |
+        grep -a -q 'already-there: org.example.Steady "Steady shown"' && break
+    sleep 0.1
+done
+move "Steady shown" 1000 500 500 400
+sleep 3
+restore_log=$(tail -n +"$((log_mark + 1))" "$work/shell.log")
+grep -a -q 'already-there: org.example.Steady "Steady hidden"' <<< "$restore_log" &&
+    echo "   ok: the hidden window was already on its spot" ||
+    { echo "   FAIL: the hidden window was not found on its spot"; fails=$((fails + 1)); }
+expect_eq "the shown window is back on its spot" "$(frame_flags 'Steady shown')" "$steady_shown_frame"
+expect_eq "where the shown window was moved is not recorded" "$(saved_rect 'Steady shown')" "$steady_shown_rect"
+grep -a -q '"Steady hidden" is on a hidden workspace' <<< "$restore_log" &&
+    echo "   ok: the check of the hidden window waits for its workspace" ||
+    { echo "   FAIL: no held-back check logged for the hidden window"; fails=$((fails + 1)); }
+show_workspace 1
+move "Steady hidden" 900 500 600 450
+sleep 3
+expect_eq "the hidden window is back on its spot once shown" "$(frame_flags 'Steady hidden')" "$steady_hidden_frame"
+expect_eq "where the hidden window was moved is not recorded" "$(saved_rect 'Steady hidden')" "$steady_hidden_rect"
+restore_log=$(tail -n +"$((log_mark + 1))" "$work/shell.log")
+for title in "Steady shown" "Steady hidden"; do
+    expect_eq "\"$title\" placed again once" \
+        "$(grep -a -c "\"$title\" is not on its spot" <<< "$restore_log")" 1
+    grep -a -q "\"$title\" is on its spot after placing it again" <<< "$restore_log" &&
+        echo "   ok: \"$title\" confirmed on its spot" ||
+        { echo "   FAIL: \"$title\" not confirmed on its spot"; fails=$((fails + 1)); }
+done
+show_workspace 0
+close_win "Steady shown"
+close_win "Steady hidden"
+sleep 1
+
 # A window sent to a spot on hidden workspace 1 whose client is stopped
 # never gets there (like a Wayland client that only follows once its
 # workspace is shown). It is closed (its client killed) before it arrives.
