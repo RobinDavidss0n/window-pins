@@ -1,5 +1,6 @@
-// The panel menu: pin the focused window, list and remove pins, switch
-// "remember closed windows" per app, and rename the current setup.
+// The panel menu: pin the focused window, put windows on their pins, list
+// and remove pins, switch "remember closed windows" per app, and rename
+// the current setup.
 
 import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
@@ -115,6 +116,10 @@ class Indicator extends PanelMenu.Button {
         this._pinItem.connect('activate', () => this._onPin());
         this.menu.addMenuItem(this._pinItem);
 
+        this._putItem = new PopupMenu.PopupMenuItem('Put windows on their pins');
+        this._putItem.connect('activate', () => this._engine.putWindowsOnPins());
+        this.menu.addMenuItem(this._putItem);
+
         this._pinsSection = new PopupMenu.PopupMenuSection();
         this.menu.addMenuItem(this._pinsSection);
 
@@ -158,6 +163,7 @@ class Indicator extends PanelMenu.Button {
 
         this._pinsSection.removeAll();
         const pins = this._engine.pinsFor(setup.key);
+        this._putItem.setSensitive(pins.length > 0 && !this._engine.settling);
         if (pins.length === 0) {
             const empty = new PopupMenu.PopupMenuItem('No pins in this setup', {reactive: false});
             this._pinsSection.addMenuItem(empty);
