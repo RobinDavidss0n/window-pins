@@ -67,17 +67,26 @@ with_win() {
 # The running version's engine (the extension object is the loader).
 ENGINE="Main.extensionManager.lookup('$WP_UUID').stateObj._impl._engine"
 
-# Press Super+KEY (a Clutter key name such as Left) on a virtual keyboard,
-# so GNOME's own keybindings run, e.g. edge tiling.
-super_key() {
+# Press KEY... together (Clutter key names such as Super_L or Left) on a
+# virtual keyboard and release them in reverse, so keybindings run the way
+# they do for the user: GNOME's own (edge tiling) and the extension's.
+press_keys() {
+    local keys
+    keys=$(printf 'C.KEY_%s,' "$@")
     ev "(() => { const C = imports.gi.Clutter;
       globalThis.wpKeyboard ??= C.get_default_backend().get_default_seat()
           .create_virtual_device(C.InputDeviceType.KEYBOARD_DEVICE);
       const t = () => imports.gi.GLib.get_monotonic_time();
-      for (const [key, state] of [[C.KEY_Super_L, 1], [C.KEY_$1, 1], [C.KEY_$1, 0], [C.KEY_Super_L, 0]])
-          wpKeyboard.notify_keyval(t(), key, state ? C.KeyState.PRESSED : C.KeyState.RELEASED);
+      const keys = [${keys%,}];
+      for (const key of keys)
+          wpKeyboard.notify_keyval(t(), key, C.KeyState.PRESSED);
+      for (const key of keys.reverse())
+          wpKeyboard.notify_keyval(t(), key, C.KeyState.RELEASED);
       return 'ok'; })()" > /dev/null
 }
+
+# Press Super+KEY.
+super_key() { press_keys Super_L "$1"; }
 
 open_app() {
     gjs -m "$WP_HERE/win.js" "$@" > /dev/null 2>&1 &
