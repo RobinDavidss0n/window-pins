@@ -126,15 +126,17 @@ export class MonitorSettler {
 
 /**
  * Checks that a window window-pins placed stays on its spot, and places it
- * again once when it does not.
+ * again once when it does not. After a monitor change this also covers a
+ * window that was already on its spot: that counts as its placement.
  *
  * A Wayland client whose window is on a workspace that is not shown may
  * not ack its new size until that workspace is shown, and some clients
- * move or resize their window on their own right after it is placed. So
- * the check waits until the window is on the workspace that is shown and
- * its frame has been quiet for PLACED_QUIET_MS (at most LAND_TIMEOUT_MS
- * once that wait has started; it then runs to the end, even if the window
- * is hidden again). Until then there is no timeout.
+ * move or resize their window on their own right after it is placed (or,
+ * after a monitor change, once its workspace is shown). So the check
+ * waits until the window is on the workspace that is shown and its frame
+ * has been quiet for PLACED_QUIET_MS (at most LAND_TIMEOUT_MS once that
+ * wait has started; it then runs to the end, even if the window is hidden
+ * again). Until then there is no timeout.
  *
  * When the window is not on its spot, placeAgain() puts it there again
  * and the wait starts over; when it misses again, the check gives up.

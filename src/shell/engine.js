@@ -1,8 +1,9 @@
 // The core: follows windows and the monitor layout, records where windows
 // are per setup, and places windows on pins and remembered spots.
 //
-// A window is placed once when it opens, and once per switch to another
-// setup. A placed window is checked once it has settled on the shown
+// A window is placed once when it opens, and once each time the monitor
+// layout settles. A placed window, and after a layout change also one that
+// was already on its spot, is checked once it has settled on the shown
 // workspace and placed again once if it is not on its spot; until then
 // where it is is not recorded. Apart from that it is never corrected:
 // moves by the user, GNOME or other extensions are recorded, not undone.
@@ -148,22 +149,27 @@ export class Engine {
 
     /**
      * Put a followed window on a spot. While the placement is in flight
-     * (moved, and not yet found on the spot by the check), where the
-     * window is is not recorded, and its memory holds the spot it was
-     * sent to: a window closed, or a layout change, before it gets there
-     * keeps that spot. Once it is found on its spot it is recorded as
-     * usual; when the check gives up, the memory keeps the spot until the
-     * window changes again.
+     * (moved, or on a restore found already there, and not yet found on
+     * the spot by the check), where the window is is not recorded, and
+     * its memory holds the spot it was sent to: a window closed, or a
+     * layout change, before it gets there keeps that spot. Once it is
+     * found on its spot it is recorded as usual; when the check gives up,
+     * the memory keeps the spot until the window changes again.
+     *
+     * @param {Entry} entry
+     * @param {object} spot
+     * @param {{checkAlreadyThere?: boolean}} [options] see applySpot
      */
-    _apply(entry, spot) {
+    _apply(entry, spot, {checkAlreadyThere = false} = {}) {
         const result = applySpot(entry.win, spot, this._layout, {
+            checkAlreadyThere,
             log: message => this._log.debug(message),
             onDone: outcome => {
                 if (outcome === 'confirmed' && this._windows.get(entry.key) === entry)
                     this._recordSoon(entry);
             },
         });
-        if (result === 'moved') {
+        if (placementInFlight(entry.win)) {
             const mem = this._memoryOf(entry);
             const setupKey = this._layout.key;
             // A pin or closed window's spot; a remembered spot is already there.
@@ -341,7 +347,8 @@ export class Engine {
 
     /**
      * Put open windows back where they were in the current setup, and
-     * pinned windows on their pins.
+     * pinned windows on their pins. Windows already there are checked
+     * like moved ones (see applySpot's checkAlreadyThere).
      */
     _restore(reason) {
         const oldKey = this._layout.key;
@@ -367,7 +374,7 @@ export class Engine {
             const entry = this._windows.get(item.key);
             if (item.kind === 'pin')
                 this._memoryOf(entry).pins[setupKey] = item.pin.id;
-            const result = this._apply(entry, item.spot);
+            const result = this._apply(entry, item.spot, {checkAlreadyThere: true});
             const why = item.kind === 'pin' ? 'its pin' : 'where it was last in this setup';
             this._log.debug(`${result}: ${describeWindow(entry.win)} -> ` +
                 `${describeSpot(item.spot, this._layout)} (${why})`);
