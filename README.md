@@ -25,10 +25,11 @@ setup.
 
 It does not fight other extensions or the user: a window is placed once
 when it opens and once per switch of setup, checked once it has settled
-(and placed again once if it did not stay there), and never corrected
-after that. A move by a shortcut or another extension in the second or
-two before that check is undone once; a mouse drag is not. Tiling and
-centering extensions keep working as before.
+(and placed again once if it did not stay there; after a monitor change
+also when it was in place already), and never corrected after that. A
+move by a shortcut or another extension in the second or two before
+that check is undone once; a mouse drag is not. Tiling and centering
+extensions keep working as before.
 
 Requires GNOME Shell 50.
 
@@ -134,13 +135,16 @@ tile it again. A pin made on a tiled window keeps that half too. Apps
 often resize a window on a workspace you are not looking at only once
 that workspace is shown; such a window is maximized vertically then.
 
-Every window window-pins moves (here, or when a new window opens) is
-checked once it is on the workspace that is shown and has not moved for
-a second. If it is not on its spot (some apps move or resize their
-windows again on their own), it is placed there once more; if it still
-does not stay, it is left where it is. Until it is found on its spot,
-where it is is not remembered: a window closed before then leaves the
-spot it was sent to.
+Every window window-pins moves (here, or when a new window opens), and
+every window of steps 1 and 2 that was on its spot already, is checked
+once it is on the workspace that is shown and has not moved for a
+second. Some apps move or resize their windows again on their own,
+after a monitor change some only once the window's workspace is shown,
+and tiling extensions that restart on resume move windows too. If the
+window is not on its spot then, it is placed there once more; if it
+still does not stay, it is left where it is. Until it is found on its
+spot, where it is is not remembered: a window closed before then leaves
+the spot it was sent to.
 
 When a new window opens, window-pins waits until its title has settled
 (1 s without a change, at most 3 s after it is shown, because browsers and

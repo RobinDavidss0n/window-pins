@@ -131,8 +131,9 @@ function isOnSpot(win, spot, layout) {
  * Put the window on the spot.
  *
  * @returns {{result: 'moved'|'already-there'|'no-monitor'|'not-movable',
- *   target?: object, maximizeLater?: number}} maximizeLater: maximize
- *   flags to set once the frame has arrived at `target`
+ *   target?: object, maximizeLater?: number}} target: the spot's frame in
+ *   stage coordinates ('moved' and 'already-there'); maximizeLater:
+ *   maximize flags to set once the frame has arrived at `target`
  */
 function putOnSpot(win, spot, layout) {
     const monitor = layout.monitors.find(m => m.id === spot.monitor);
@@ -140,7 +141,7 @@ function putOnSpot(win, spot, layout) {
         return {result: 'no-monitor'};
     const target = toAbsolute(spot.rect, monitor.workArea);
     if (isAt(win, spot, monitor, target))
-        return {result: 'already-there'};
+        return {result: 'already-there', target, maximizeLater: 0};
     if (!win.allows_move())
         return {result: 'not-movable'};
 
@@ -181,13 +182,14 @@ function putOnSpot(win, spot, layout) {
     return {result: 'moved', target, maximizeLater};
 }
 
-/** Placements in flight, by window: placed, and not yet checked on their
- * spot. */
+/** Placements in flight, by window: placed (or found on their spot, see
+ * applySpot), and not yet checked on their spot. */
 const placements = new Map();
 
 /**
- * Follow a window that was just moved to its spot until the placement
- * check (PlacementCheck) has found it on its spot, or given up.
+ * Follow a window that was just put on its spot (moved there, or found
+ * already there) until the placement check (PlacementCheck) has found it
+ * on its spot, or given up.
  *
  * A window to be maximized in one direction is maximized once its frame
  * has arrived at the target. Maximizing in one direction keeps the
@@ -297,22 +299,34 @@ export function cancelPendingPlacements() {
  * checked once it is on the shown workspace and its frame has been quiet,
  * and placed again once if it is not on the spot (see PlacementCheck).
  *
+ * With `checkAlreadyThere`, a window that is already on the spot is
+ * followed and checked the same way. After a monitor change, clients and
+ * other extensions still move windows that were on their spot: a client
+ * whose window is on a hidden workspace often does so once that
+ * workspace is shown, and tiling extensions restarted on resume do so
+ * within the second. Without the check, those moves would be recorded as
+ * the window's spot in this setup.
+ *
+ * While the window is followed, placementInFlight() is true for it.
+ *
  * @param {Meta.Window} win
  * @param {object} spot
  * @param {import('./monitors.js').Layout} layout
  * @param {object} [options]
+ * @param {boolean} [options.checkAlreadyThere] also check a window that
+ *   is already on the spot
  * @param {Function|null} [options.log] debug log for what happens later
  * @param {Function|null} [options.onDone] called with 'confirmed' or
- *   'missed' when the check of a moved window ends (not when the
+ *   'missed' when the check of a followed window ends (not when the
  *   placement is dropped)
  * @returns {'moved'|'already-there'|'no-monitor'|'not-movable'}
  */
-export function applySpot(win, spot, layout, {log = null, onDone = null} = {}) {
+export function applySpot(win, spot, layout, {checkAlreadyThere = false, log = null, onDone = null} = {}) {
     // A placement in flight would check the window against its earlier
     // spot, or maximize it for that spot.
     dropPlacement(win);
     const placed = putOnSpot(win, spot, layout);
-    if (placed.result === 'moved')
+    if (placed.result === 'moved' || (checkAlreadyThere && placed.result === 'already-there'))
         followPlacement(win, spot, layout, placed, {log, onDone});
     return placed.result;
 }

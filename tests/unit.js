@@ -533,6 +533,27 @@ test('placement check: placed again onto a hidden workspace waits for it again',
     eq(w.events, ['again@1000', 'deferred@1000', 'confirmed@11000']);
 });
 
+// After a monitor change, a window already on its spot is checked too: a
+// Chrome app window on a hidden workspace moves itself once it is shown.
+test('placement check: a window found on its spot that moves itself once shown is placed back once', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {visible: false, again: () => {
+        w.at = true;
+        return 'moved';
+    }});
+    w.check.changed();
+    t.advance(60000);
+    eq(w.events, ['deferred@0'], 'on its spot, hidden:');
+    w.visible = true;
+    w.check.changed(); // its workspace is shown
+    t.advance(200);
+    w.at = false;
+    w.check.changed(); // the client moves the window
+    t.advance(5000);
+    eq(w.events, ['deferred@0', 'again@61200', 'confirmed@62200']);
+    eq(w.placedAgain, 1);
+});
+
 test('placement check: placing again finds it there, or cannot place it', () => {
     let t = new FakeTimers();
     let w = placed(t, {atSpot: false, again: 'already-there'});
