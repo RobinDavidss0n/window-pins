@@ -710,7 +710,6 @@ step "a new window the user grabs before it is placed is left alone, even with a
 close_win "Alpha two"
 sleep 1
 pids+=("$(open_app org.example.Alpha 'Alpha two')")
-sleep 0.5
 with_win "Alpha two" "global.display.emit('grab-op-begin', w, imports.gi.Meta.GrabOp.MOVING); return 'ok'" > /dev/null
 settle
 grep -a -q 'new org.example.Alpha "Alpha two" .*left alone, the user moved or resized it first' "$work/shell.log" &&
