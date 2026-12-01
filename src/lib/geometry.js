@@ -38,16 +38,20 @@ function clamp(value, min, max) {
 /**
  * Turn a relative rect back into stage coordinates on a work area.
  *
- * When the work area has the size it had when the rect was taken, the rect
- * comes back exactly, even if partly off screen. When the size differs
- * (other resolution or scale, panel shown or hidden), it is scaled to the
- * new size and kept inside the work area.
+ * When the work area has another size than when the rect was taken (other
+ * resolution or scale, panel shown or hidden), the rect is scaled to the
+ * new size. Either way it comes back inside the work area: its size no
+ * bigger than the work area's, then its position moved in. GNOME does not
+ * put a window above the top bar or make it bigger than the work area, so
+ * a target outside it could never be reached and the window would never
+ * be found on its spot. A spot saved outside its work area (a frame GNOME
+ * reported before the app had drawn the window after a monitor change)
+ * so heals: the window is found where it lands, and that is saved.
  *
  * A window maximized in one direction only spans the work area in that
  * direction, so there the work area counts, not the rect (GNOME's half
  * tiling is vertical maximize at half the width). A fully maximized
- * window's rect is its normal size, for when it is unmaximized, and is
- * kept.
+ * window's rect is its normal size, for when it is unmaximized.
  *
  * @param {RelRect} rel
  * @param {Rect} area
@@ -56,23 +60,20 @@ function clamp(value, min, max) {
  */
 export function toAbsolute(rel, area, maximized = 0) {
     let {x, y, width, height} = rel;
-    const sameSize = rel.areaWidth === area.width && rel.areaHeight === area.height;
-    if (!sameSize) {
-        if (rel.areaWidth > 0) {
-            const f = area.width / rel.areaWidth;
-            x = Math.round(x * f);
-            width = Math.round(width * f);
-        }
-        if (rel.areaHeight > 0) {
-            const f = area.height / rel.areaHeight;
-            y = Math.round(y * f);
-            height = Math.round(height * f);
-        }
-        width = clamp(width, 1, area.width);
-        height = clamp(height, 1, area.height);
-        x = clamp(x, 0, area.width - width);
-        y = clamp(y, 0, area.height - height);
+    if (rel.areaWidth > 0 && rel.areaWidth !== area.width) {
+        const f = area.width / rel.areaWidth;
+        x = Math.round(x * f);
+        width = Math.round(width * f);
     }
+    if (rel.areaHeight > 0 && rel.areaHeight !== area.height) {
+        const f = area.height / rel.areaHeight;
+        y = Math.round(y * f);
+        height = Math.round(height * f);
+    }
+    width = clamp(width, 1, area.width);
+    height = clamp(height, 1, area.height);
+    x = clamp(x, 0, area.width - width);
+    y = clamp(y, 0, area.height - height);
     const rect = {x: area.x + x, y: area.y + y, width, height};
     if (maximized === MAXIMIZED_VERTICALLY) {
         rect.y = area.y;

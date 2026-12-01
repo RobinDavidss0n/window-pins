@@ -35,8 +35,8 @@ export const PLACED_QUIET_MS = 1000;
 
 /** ...but at the latest this long after the wait started counting, even if
  * the frame keeps changing. The wait only starts counting once the window
- * is on the workspace that is shown and its app has answered the move
- * (see PlacementCheck). */
+ * is on the workspace that is shown and its app has answered the first
+ * move (see PlacementCheck). */
 export const LAND_TIMEOUT_MS = 2000;
 
 /** How often a window is placed on its spot at most: the placement, and
@@ -156,12 +156,16 @@ export class MonitorSettler {
  * A Wayland app moves and resizes its window only when it draws it again:
  * often within a frame, but at times many seconds later, and a window on
  * a workspace that is not shown often only once that workspace is shown.
- * Until the frame has changed after the move was asked for, or is on its
- * spot already, the request is pending: the check does not count down,
+ * Until the frame has changed after the first move was asked for, or is on
+ * its spot already, the request is pending: the check does not count down,
  * does not place the window again and does not give up, without a time
  * limit. A window whose app never draws it again stays pending until the
  * check is cancelled (the user grabs it, the monitors change, it closes);
  * it is not saved meanwhile, and the memory keeps the spot it was sent to.
+ * Only that first move is pending: once the app has answered it (or the
+ * window was found on its spot), the app responds, and placing the window
+ * again may leave its frame as it is (GNOME keeps it where it is, or the
+ * app refuses the size), so no answer would ever come.
  *
  * A window to be maximized in one direction is maximized once its frame
  * has arrived at the target (landedAt): maximizing in one direction keeps
@@ -176,7 +180,7 @@ export class MonitorSettler {
  * apps move or resize their window again on their own right after it is
  * placed (or, after a monitor change, once its workspace is shown). When
  * the window is not on its spot then, placeAgain() puts it there again and
- * it all starts over; when it misses again, the check gives up.
+ * the quiet wait starts over; when it misses again, the check gives up.
  *
  * A window that was not placed (`placed` null) is only waited for: it has
  * settled, and is confirmed, once it has been quiet on the shown
@@ -226,7 +230,13 @@ export class PlacementCheck {
         });
         this.attempt = 1;
         this.active = true;
+        /** placeAgain() is running: changes it causes belong to the attempt
+         * before, not to the one it starts. */
+        this._placing = false;
         this._begin(placed);
+        this._requestFrame = placed?.result === 'moved' ? this._frame() : null;
+        /** The first move was asked for and the app has not answered it yet. */
+        this.pending = this._requestFrame !== null;
     }
 
     /** The spot's frame the window was last sent to; null when it was
@@ -237,22 +247,16 @@ export class PlacementCheck {
 
     /** Start an attempt: the window was just placed. */
     _begin(placed) {
-        // A wait from the attempt before: changes seen while placing it
-        // again belong to that attempt.
-        this._timer.cancel();
         this._placed = placed !== null;
         this._target = placed?.target ?? null;
         this._maximizeLater = placed?.maximizeLater ?? 0;
         this.deferred = false;
-        this._requestFrame = placed?.result === 'moved' ? this._frame() : null;
-        /** The move was asked for and the app has not answered it yet. */
-        this.pending = this._requestFrame !== null;
     }
 
     /** The window was placed, its frame, maximize state or workspace
      * changed, or another workspace is shown. */
     changed() {
-        if (!this.active)
+        if (!this.active || this._placing)
             return;
         const frame = this._frame();
         const landed = this._target !== null && landedAt(frame, this._target);
@@ -288,7 +292,13 @@ export class PlacementCheck {
         this.attempt++;
         // Flags left from the first try would be set for its target.
         this._maximizeLater = 0;
-        const again = this._placeAgain();
+        let again;
+        this._placing = true;
+        try {
+            again = this._placeAgain();
+        } finally {
+            this._placing = false;
+        }
         if (again.result === 'already-there') {
             this._finish('confirmed');
         } else if (again.result !== 'moved') {

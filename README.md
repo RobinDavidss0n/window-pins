@@ -198,6 +198,15 @@ tile it again. A pin made on a tiled window keeps that half too. Apps
 often resize a window on a workspace you are not looking at only once
 that workspace is shown; such a window is maximized vertically then.
 
+A window always comes back inside the work area of its monitor: GNOME
+does not put a window above the top bar or make it bigger than the work
+area, so a place partly outside it could never be reached. Such places
+get saved when GNOME reports where a window was before a monitor change
+while its app has not drawn it at its new place yet. The window goes to
+the nearest place inside the work area, no bigger than it, and once it
+is found there, that place is remembered instead. A window you dragged
+partly off the screen comes back fully on it too.
+
 Every window window-pins moves (here, when a new window opens, or when
 you put windows on their pins), and every window of steps 1 and 2 or put
 on its pin that was on its spot already, is checked
@@ -219,7 +228,10 @@ remembered where it is. A window to be maximized in one direction is
 maximized once it has arrived. The wait ends when the app draws the
 window, you grab it, the monitors change or it closes; a window whose
 app never draws it again stays where it is, and the spot it was sent to
-stays remembered.
+stays remembered. Only the first move waits like this: once the app has
+answered it, the app is known to respond, so a window placed once more
+is checked after a quiet second like any other, and left where it is if
+it does not stay.
 
 When a new window opens, window-pins waits until its title has settled
 (1 s without a change, at most 3 s after it is shown, because browsers and
