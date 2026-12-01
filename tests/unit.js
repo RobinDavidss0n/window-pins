@@ -905,26 +905,34 @@ test('placement check: an app that moves the window elsewhere gets it placed aga
     eq(w.events, ['again@4000', 'confirmed@5000']);
 });
 
-test('placement check: placed again, it waits for the app again, and is given up when elsewhere again', () => {
-    const t = new FakeTimers();
-    const w = placed(t, {atSpot: false, frame: away, request: {}});
-    w.check.changed();
-    w.frame = {...away, x: 600};
-    w.check.changed();
-    t.advance(1000);
-    eq(w.events, ['again@1000'], 'placed again:');
-    t.advance(20000);
-    eq(w.events, ['again@1000'], 'waiting for the app:');
-    w.frame = {...away, x: 700};
-    w.check.changed();
-    t.advance(5000);
-    eq(w.events, ['again@1000', 'missed@22000']);
-});
+// Only the first placement waits for the app. Once the app has answered it,
+// or the window was found on its spot, the app is known to respond; placing
+// it again can leave the frame as it is (GNOME keeps the window where it
+// is, or the app refuses the size), and then no answer ever comes.
+for (const [name, request] of [
+    ['after a move the app answered', {}],
+    ['after it was found on its spot', undefined],
+]) {
+    test(`placement check: placed again ${name}, it is given up after the quiet wait when its frame stays`, () => {
+        const t = new FakeTimers();
+        const w = placed(t, {atSpot: false, frame: away, request});
+        w.check.changed();
+        w.frame = {...away, x: 600}; // the app draws it, or moves it, off its spot
+        w.check.changed();
+        t.advance(1000);
+        eq([w.events, w.check.pending], [['again@1000'], false], 'placed again:');
+        t.advance(20000);
+        eq(w.events, ['again@1000', 'missed@2000']);
+        eq(w.check.active, false);
+    });
+}
 
-test('placement check: changes seen while placing it again do not count for the new attempt', () => {
-    // Mutter emits position-changed and the like while the window is moved.
+test('placement check: changes seen while placing it again belong to the attempt before', () => {
+    // Mutter emits workspace-changed and the like while the window is moved
+    // to its spot's workspace, here a hidden one.
     const t = new FakeTimers();
     const w = placed(t, {atSpot: false, frame: away, request: {}, again: () => {
+        w.visible = false;
         w.check.changed();
         return 'moved';
     }});
@@ -932,8 +940,12 @@ test('placement check: changes seen while placing it again do not count for the 
     w.frame = {...away, x: 600};
     w.check.changed();
     t.advance(30000);
-    eq(w.events, ['again@1000']);
-    eq(w.check.pending, true);
+    eq(w.events, ['again@1000', 'deferred@1000'], 'hidden:');
+    w.at = true;
+    w.visible = true;
+    w.check.changed(); // its workspace is shown
+    t.advance(5000);
+    eq(w.events, ['again@1000', 'deferred@1000', 'confirmed@31000']);
 });
 
 test('placement check: on a hidden workspace it waits for the app and for the workspace', () => {

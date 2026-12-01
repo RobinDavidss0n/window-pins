@@ -228,7 +228,10 @@ remembered where it is. A window to be maximized in one direction is
 maximized once it has arrived. The wait ends when the app draws the
 window, you grab it, the monitors change or it closes; a window whose
 app never draws it again stays where it is, and the spot it was sent to
-stays remembered.
+stays remembered. Only the first move waits like this: once the app has
+answered it, the app is known to respond, so a window placed once more
+is checked after a quiet second like any other, and left where it is if
+it does not stay.
 
 When a new window opens, window-pins waits until its title has settled
 (1 s without a change, at most 3 s after it is shown, because browsers and
