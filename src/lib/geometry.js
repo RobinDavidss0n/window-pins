@@ -164,22 +164,39 @@ export function fitsMaximized(frame, maximized, area) {
  * Whether a window is at the spot it was placed on: on the spot's monitor,
  * fullscreen and maximized as the spot is, and, unless it is fullscreen or
  * maximized in both directions (then the frame is the whole monitor or
- * work area), with its frame at the target rect (landedAt). A window
- * maximized in one direction keeps the frame it was tiled with, so that
- * frame is compared too.
+ * work area), with its frame at the target rect. A window maximized in one
+ * direction spans the work area that way, so only the other direction of
+ * its frame is compared: x and width of a half-tiled window.
+ *
+ * By default the frame only has to have arrived at the target
+ * (landedAt), as when a placement is checked; with `exact`, it has to be
+ * the same rect (sameRect), as when deciding whether a window needs to be
+ * moved at all.
  *
  * @param {{monitor: number, frame: Rect, maximized: number, fullscreen: boolean}} actual
  *   the window: monitor index, frame in stage coordinates, maximize flags
  * @param {{monitor: number, target: Rect, maximized: number, fullscreen: boolean}} wanted
- *   the spot: monitor index, rect in stage coordinates, maximize flags
+ *   the spot: monitor index, rect in stage coordinates (see toAbsolute),
+ *   maximize flags
+ * @param {{exact?: boolean}} [options]
  * @returns {boolean}
  */
-export function atSpot(actual, wanted) {
+export function atSpot(actual, wanted, {exact = false} = {}) {
     if (actual.monitor !== wanted.monitor ||
         actual.fullscreen !== wanted.fullscreen ||
         actual.maximized !== wanted.maximized)
         return false;
     if (wanted.fullscreen || wanted.maximized === MAXIMIZED_BOTH)
         return true;
-    return landedAt(actual.frame, wanted.target);
+    // Field by field: a Mutter rectangle has no own properties to spread.
+    const {x, y, width, height} = actual.frame;
+    const frame = {x, y, width, height};
+    if (wanted.maximized === MAXIMIZED_VERTICALLY) {
+        frame.y = wanted.target.y;
+        frame.height = wanted.target.height;
+    } else if (wanted.maximized === MAXIMIZED_HORIZONTALLY) {
+        frame.x = wanted.target.x;
+        frame.width = wanted.target.width;
+    }
+    return exact ? sameRect(frame, wanted.target) : landedAt(frame, wanted.target);
 }

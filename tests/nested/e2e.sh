@@ -433,6 +433,36 @@ settle
 close_win "Lost tile"
 sleep 1
 
+# Spots saved from a stale frame hold another monitor's y and height.
+step "a half-tiled spot saved with a wrong height comes back on its half at the work area's height"
+pids+=("$(open_app org.example.Stale 'Stale tile')")
+settle
+move "Stale tile" 2300 300 500 400
+focus "Stale tile"
+super_key Left
+sleep 1.5
+expect_eq "tiled to the left half of B" "$(frame_flags 'Stale tile')" '"1 1920 0 640 1024 2"'
+docked_key=$(ev "$ENGINE.currentSetup.key")
+gjs -m "$here/display.js" only Meta-0 > /dev/null
+settle
+with_win "Stale tile" "const s = $ENGINE._state.openWindows[String(w.get_stable_sequence())].spots[$docked_key];
+    s.rect.y = 200; s.rect.height = 600; return 'ok'" > /dev/null
+expect_eq "its spot in '2 monitors' made stale" "$(saved_spot 'Stale tile' "$docked_key")" '"[0,200,640,600,2]"'
+with_win "Stale tile" "w.unmaximize(); return 'ok'" > /dev/null
+sleep 0.5
+move "Stale tile" 300 300 500 400
+sleep 1
+log_mark=$(wc -l < "$work/shell.log")
+gjs -m "$here/display.js" all > /dev/null
+settle
+expect_eq "on its half at full height" "$(frame_flags 'Stale tile')" '"1 1920 0 640 1024 2"'
+expect_eq "saved at full height" "$(saved_spot 'Stale tile')" '"[0,0,640,1024,2]"'
+tail -n +"$((log_mark + 1))" "$work/shell.log" | grep -a -q -E '"Stale tile" (moved off its spot|is not on its spot|did not stay)' &&
+    { echo "   FAIL: not found on its spot at once"; fails=$((fails + 1)); } ||
+    echo "   ok: found on its spot at once"
+close_win "Stale tile"
+sleep 1
+
 # A window sent to a spot on hidden workspace 1 whose client is stopped
 # never gets there (like a Wayland client that only follows once its
 # workspace is shown). It is closed (its client killed) before it arrives.

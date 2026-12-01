@@ -4,7 +4,7 @@ import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 
 import {isAppWindow} from '../lib/filter.js';
-import {atSpot, fitsMaximized, toAbsolute, toRelative, sameRect} from '../lib/geometry.js';
+import {atSpot, fitsMaximized, toAbsolute, toRelative} from '../lib/geometry.js';
 import {PlacementCheck} from '../lib/timing.js';
 import {timers} from './timers.js';
 
@@ -85,22 +85,29 @@ export function readSpot(win, layout, previous = null) {
 }
 
 /**
- * Whether the window is already on the spot. Fully maximized and
- * fullscreen windows only need the right monitor; others, including
- * windows maximized in one direction, the same frame.
+ * Whether the window is already on the spot: on its workspace, and on
+ * the spot as atSpot sees it with `exact`.
  */
 function isAt(win, spot, monitor, target) {
-    if (win.get_monitor() !== monitor.index)
-        return false;
     if (spot.workspace >= 0 && !win.is_on_all_workspaces() &&
         workspaceOf(win) !== spot.workspace)
         return false;
-    if (win.is_fullscreen() !== spot.fullscreen ||
-        win.get_maximize_flags() !== spot.maximized)
-        return false;
-    if (spot.fullscreen || spot.maximized === BOTH)
-        return true;
-    return sameRect(win.get_frame_rect(), target);
+    return atSpot(actualOf(win), wantedOf(spot, monitor, target), {exact: true});
+}
+
+/** The window as atSpot takes it. */
+function actualOf(win) {
+    return {
+        monitor: win.get_monitor(),
+        frame: frameOf(win),
+        maximized: win.get_maximize_flags(),
+        fullscreen: win.is_fullscreen(),
+    };
+}
+
+/** The spot as atSpot takes it, with its target in stage coordinates. */
+function wantedOf(spot, monitor, target) {
+    return {monitor: monitor.index, target, maximized: spot.maximized, fullscreen: spot.fullscreen};
 }
 
 /** Whether the window is on the workspace that is shown, or on all. */
@@ -131,17 +138,8 @@ function isOnSpot(win, spot, layout) {
     const monitor = layout.monitors.find(m => m.id === spot.monitor);
     if (!monitor)
         return false;
-    return atSpot({
-        monitor: win.get_monitor(),
-        frame: win.get_frame_rect(),
-        maximized: win.get_maximize_flags(),
-        fullscreen: win.is_fullscreen(),
-    }, {
-        monitor: monitor.index,
-        target: toAbsolute(spot.rect, monitor.workArea),
-        maximized: spot.maximized,
-        fullscreen: spot.fullscreen,
-    });
+    return atSpot(actualOf(win),
+        wantedOf(spot, monitor, toAbsolute(spot.rect, monitor.workArea, spot.maximized)));
 }
 
 /**
@@ -155,7 +153,7 @@ function putOnSpot(win, spot, layout) {
     const monitor = layout.monitors.find(m => m.id === spot.monitor);
     if (!monitor)
         return {result: 'no-monitor'};
-    const target = toAbsolute(spot.rect, monitor.workArea);
+    const target = toAbsolute(spot.rect, monitor.workArea, spot.maximized);
     if (isAt(win, spot, monitor, target))
         return {result: 'already-there', target, maximizeLater: 0};
     if (!win.allows_move())
@@ -362,7 +360,8 @@ export function applySpot(win, spot, layout, {checkAlreadyThere = false, log = n
 export function describeSpot(spot, layout) {
     const monitor = layout.monitors.find(m => m.id === spot.monitor);
     const where = monitor ? `monitor ${monitor.index}` : 'missing monitor';
-    const screen = monitor ? ` (${describeRect(toAbsolute(spot.rect, monitor.workArea))} on screen)` : '';
+    const screen = monitor
+        ? ` (${describeRect(toAbsolute(spot.rect, monitor.workArea, spot.maximized))} on screen)` : '';
     const state = spot.fullscreen ? ' fullscreen'
         : spot.maximized === BOTH ? ' maximized'
             : spot.maximized ? ` maximized ${spot.maximized === Meta.MaximizeFlags.VERTICAL ? 'vertically' : 'horizontally'}`

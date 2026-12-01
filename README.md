@@ -190,7 +190,8 @@ see that such a move still waits for the app, so after a quiet second
 it is remembered where GNOME reports it.
 
 A window tiled to half of a monitor (Super+Left/Right, or dragged to
-the edge) comes back on that half, maximized vertically. GNOME offers
+the edge) comes back on that half, maximized vertically, at the full
+height of the work area whatever height was saved with it. GNOME offers
 extensions no way to put a window in its edge-tile mode, so it is not
 edge-tiled in GNOME's sense: it looks the same, and Super+Left/Right
 tile it again. A pin made on a tiled window keeps that half too. Apps

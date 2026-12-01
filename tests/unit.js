@@ -223,6 +223,44 @@ for (const [name, frame, maximized, onArea, fits] of [
     });
 }
 
+// The target of a spot maximized in one direction spans the work area there
+// (toAbsolute), so only the other direction tells two frames apart.
+const halfTarget = {x: 1920, y: 0, width: 640, height: 1024};
+const bandTarget = {x: 1920, y: 300, width: 1280, height: 500};
+for (const [name, frame, maximized, target, landed, exact] of [
+    ['maximized vertically: the frame at the target is on the spot',
+        halfTarget, 2, halfTarget, true, true],
+    ['maximized vertically: y and height do not count',
+        {x: 1920, y: 200, width: 640, height: 600}, 2, halfTarget, true, true],
+    ['maximized vertically: x 3 px off is not on the spot',
+        {...halfTarget, x: 1923}, 2, halfTarget, false, false],
+    ['maximized vertically: a width rounded by the app is on the spot once landed, not exactly',
+        {...halfTarget, width: 630}, 2, halfTarget, true, false],
+    ['maximized vertically: a width 17 px off is not on the spot',
+        {...halfTarget, width: 623}, 2, halfTarget, false, false],
+    ['maximized horizontally: x and width do not count',
+        {x: 2000, y: 300, width: 900, height: 500}, 1, bandTarget, true, true],
+    ['maximized horizontally: y 3 px off is not on the spot',
+        {...bandTarget, y: 303}, 1, bandTarget, false, false],
+    ['not maximized: 2 px off in every direction is on the spot, exactly too',
+        {x: 302, y: 298, width: 502, height: 398}, 0, {x: 300, y: 300, width: 500, height: 400}, true, true],
+    ['not maximized: a size rounded by the app is on the spot once landed, not exactly',
+        {x: 300, y: 300, width: 490, height: 400}, 0, {x: 300, y: 300, width: 500, height: 400}, true, false],
+]) {
+    test(`atSpot: ${name}`, () => {
+        const actual = {monitor: 1, frame, maximized, fullscreen: false};
+        const wanted = {monitor: 1, target, maximized, fullscreen: false};
+        eq([atSpot(actual, wanted), atSpot(actual, wanted, {exact: true})], [landed, exact]);
+    });
+}
+
+test('atSpot: takes frames whose fields are not their own, like Mutter\'s rectangles', () => {
+    const frame = Object.create({x: 1920, y: 0, width: 640, height: 1024});
+    const actual = {monitor: 1, frame, maximized: 2, fullscreen: false};
+    const wanted = {monitor: 1, target: halfTarget, maximized: 2, fullscreen: false};
+    eq([atSpot(actual, wanted), atSpot(actual, wanted, {exact: true})], [true, true]);
+});
+
 // --- filter.js --------------------------------------------------------------
 
 const normal = {
