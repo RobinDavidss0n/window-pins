@@ -26,6 +26,11 @@ export function toRelative(frame, area) {
     };
 }
 
+/** Meta.MaximizeFlags: maximized horizontally, vertically, or both. */
+export const MAXIMIZED_HORIZONTALLY = 1;
+export const MAXIMIZED_VERTICALLY = 2;
+export const MAXIMIZED_BOTH = 3;
+
 function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
 }
@@ -38,11 +43,18 @@ function clamp(value, min, max) {
  * (other resolution or scale, panel shown or hidden), it is scaled to the
  * new size and kept inside the work area.
  *
+ * A window maximized in one direction only spans the work area in that
+ * direction, so there the work area counts, not the rect (GNOME's half
+ * tiling is vertical maximize at half the width). A fully maximized
+ * window's rect is its normal size, for when it is unmaximized, and is
+ * kept.
+ *
  * @param {RelRect} rel
  * @param {Rect} area
+ * @param {number} [maximized] Meta.MaximizeFlags of the spot
  * @returns {Rect}
  */
-export function toAbsolute(rel, area) {
+export function toAbsolute(rel, area, maximized = 0) {
     let {x, y, width, height} = rel;
     const sameSize = rel.areaWidth === area.width && rel.areaHeight === area.height;
     if (!sameSize) {
@@ -61,7 +73,30 @@ export function toAbsolute(rel, area) {
         x = clamp(x, 0, area.width - width);
         y = clamp(y, 0, area.height - height);
     }
-    return {x: area.x + x, y: area.y + y, width, height};
+    const rect = {x: area.x + x, y: area.y + y, width, height};
+    if (maximized === MAXIMIZED_VERTICALLY) {
+        rect.y = area.y;
+        rect.height = area.height;
+    } else if (maximized === MAXIMIZED_HORIZONTALLY) {
+        rect.x = area.x;
+        rect.width = area.width;
+    }
+    return rect;
+}
+
+/**
+ * The frame a window takes up on a spot, in stage coordinates: the whole
+ * work area when fully maximized, otherwise as toAbsolute. Not for
+ * fullscreen spots, whose frame is the whole monitor.
+ *
+ * @param {{rect: RelRect, maximized: number}} spot
+ * @param {Rect} area work area of the spot's monitor
+ * @returns {Rect}
+ */
+export function spotFrame(spot, area) {
+    if (spot.maximized === MAXIMIZED_BOTH)
+        return {x: area.x, y: area.y, width: area.width, height: area.height};
+    return toAbsolute(spot.rect, area, spot.maximized);
 }
 
 /**
@@ -80,6 +115,12 @@ export function sameRect(a, b, tolerance = 2) {
         Math.abs(a.height - b.height) <= tolerance;
 }
 
+/** How far a frame that has arrived may be off: its position, and its
+ * size (terminals and some editors round their size to whole character
+ * cells). */
+const POSITION_TOLERANCE = 2;
+const SIZE_TOLERANCE = 16;
+
 /**
  * Whether a window's frame has arrived at a requested rect: the position
  * within 2 px, the size within 16 px (terminals and some editors round
@@ -90,35 +131,72 @@ export function sameRect(a, b, tolerance = 2) {
  * @returns {boolean}
  */
 export function landedAt(frame, target) {
-    return Math.abs(frame.x - target.x) <= 2 &&
-        Math.abs(frame.y - target.y) <= 2 &&
-        Math.abs(frame.width - target.width) <= 16 &&
-        Math.abs(frame.height - target.height) <= 16;
+    return Math.abs(frame.x - target.x) <= POSITION_TOLERANCE &&
+        Math.abs(frame.y - target.y) <= POSITION_TOLERANCE &&
+        Math.abs(frame.width - target.width) <= SIZE_TOLERANCE &&
+        Math.abs(frame.height - target.height) <= SIZE_TOLERANCE;
 }
 
-/** Meta.MaximizeFlags.BOTH: maximized in both directions. */
-const MAXIMIZED_BOTH = 3;
+/**
+ * Whether a window's frame fills its work area in the directions it is
+ * maximized in, within landedAt's tolerance. Right after a monitor change
+ * Mutter can report a window maximized on its new monitor while its frame
+ * is still the one its app drew on the old one: such a frame does not
+ * fill the work area.
+ *
+ * @param {Rect} frame
+ * @param {number} maximized Meta.MaximizeFlags
+ * @param {Rect} area work area of the window's monitor
+ * @returns {boolean}
+ */
+export function fitsMaximized(frame, maximized, area) {
+    const fills = (position, size, areaPosition, areaSize) =>
+        Math.abs(position - areaPosition) <= POSITION_TOLERANCE &&
+        Math.abs(size - areaSize) <= SIZE_TOLERANCE;
+    if ((maximized & MAXIMIZED_VERTICALLY) && !fills(frame.y, frame.height, area.y, area.height))
+        return false;
+    if ((maximized & MAXIMIZED_HORIZONTALLY) && !fills(frame.x, frame.width, area.x, area.width))
+        return false;
+    return true;
+}
 
 /**
  * Whether a window is at the spot it was placed on: on the spot's monitor,
  * fullscreen and maximized as the spot is, and, unless it is fullscreen or
  * maximized in both directions (then the frame is the whole monitor or
- * work area), with its frame at the target rect (landedAt). A window
- * maximized in one direction keeps the frame it was tiled with, so that
- * frame is compared too.
+ * work area), with its frame at the target rect. A window maximized in one
+ * direction spans the work area that way, so only the other direction of
+ * its frame is compared: x and width of a half-tiled window.
+ *
+ * By default the frame only has to have arrived at the target
+ * (landedAt), as when a placement is checked; with `exact`, it has to be
+ * the same rect (sameRect), as when deciding whether a window needs to be
+ * moved at all.
  *
  * @param {{monitor: number, frame: Rect, maximized: number, fullscreen: boolean}} actual
  *   the window: monitor index, frame in stage coordinates, maximize flags
  * @param {{monitor: number, target: Rect, maximized: number, fullscreen: boolean}} wanted
- *   the spot: monitor index, rect in stage coordinates, maximize flags
+ *   the spot: monitor index, rect in stage coordinates (see toAbsolute),
+ *   maximize flags
+ * @param {{exact?: boolean}} [options]
  * @returns {boolean}
  */
-export function atSpot(actual, wanted) {
+export function atSpot(actual, wanted, {exact = false} = {}) {
     if (actual.monitor !== wanted.monitor ||
         actual.fullscreen !== wanted.fullscreen ||
         actual.maximized !== wanted.maximized)
         return false;
     if (wanted.fullscreen || wanted.maximized === MAXIMIZED_BOTH)
         return true;
-    return landedAt(actual.frame, wanted.target);
+    // Field by field: a Mutter rectangle has no own properties to spread.
+    const {x, y, width, height} = actual.frame;
+    const frame = {x, y, width, height};
+    if (wanted.maximized === MAXIMIZED_VERTICALLY) {
+        frame.y = wanted.target.y;
+        frame.height = wanted.target.height;
+    } else if (wanted.maximized === MAXIMIZED_HORIZONTALLY) {
+        frame.x = wanted.target.x;
+        frame.width = wanted.target.width;
+    }
+    return exact ? sameRect(frame, wanted.target) : landedAt(frame, wanted.target);
 }

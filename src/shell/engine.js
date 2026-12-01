@@ -5,25 +5,28 @@
 // layout settles, and when the user asks to put windows on their pins. A
 // placed window, and after a layout change or on request also one that was
 // already on its spot, is checked once it has settled on the shown
-// workspace and placed again once if it is not on its spot; until then
-// where it is is not recorded. Apart from that it is never corrected:
-// moves by the user, GNOME or other extensions are recorded, not undone.
+// workspace and placed again once if it is not on its spot. Apart from
+// that it is never corrected: moves by the user, GNOME or other extensions
+// are recorded, not undone. Where a window is is recorded only once it has
+// settled after a placement or a monitor change (see maySave).
 
-import {decideNewWindow, exactTitlePinsSkipped, planPins, planRestore} from '../lib/matching.js';
+import {
+    decideNewWindow, exactTitlePinsSkipped, pinsSharingPlace, planPins, planRestore,
+} from '../lib/matching.js';
 import {defaultSetupName} from '../lib/setup.js';
 import {
     addClosedEntries, closeStaleOpenWindows, heldPinIds, newPinId, normalizeState, pruneState,
 } from '../lib/state.js';
 import {
     MonitorSettler, QuietTimer, RECORD_DEBOUNCE_MS, SAVE_DEBOUNCE_MS,
-    TITLE_MAX_WAIT_MS, TITLE_QUIET_MS,
+    TITLE_MAX_WAIT_MS, TITLE_QUIET_MS, maySave,
 } from '../lib/timing.js';
 import {readLayout, refreshWorkAreas} from './monitors.js';
 import {shellInstanceId} from './store.js';
 import {timers} from './timers.js';
 import {
-    applySpot, appNameOf, cancelPendingPlacements, describeSpot, dropPlacement, isTrackable,
-    placementInFlight, readSpot, windowKey,
+    applySpot, appNameOf, describeSpot, dropAllFollows, dropFollow, followUntilSettled, isSettled,
+    isTrackable, readSpot, windowKey,
 } from './windows.js';
 
 function describeWindow(win) {
@@ -108,8 +111,8 @@ export class Engine {
                 refreshWorkAreas(this._layout);
         });
         // A new window the user starts moving or resizing before it is
-        // placed stays where the user puts it. A placed window the user
-        // grabs before it was found on its spot is not checked or placed
+        // placed stays where the user puts it. A window the user grabs
+        // before it has settled (see maySave) is not checked or placed
         // again, and is recorded from then on as usual.
         this._connect(global.display, 'grab-op-begin', (_d, win) => {
             if (!win)
@@ -117,7 +120,7 @@ export class Engine {
             const entry = this._windows.get(windowKey(win));
             if (entry?.phase === 'waiting')
                 entry.grabbed = true;
-            dropPlacement(win);
+            dropFollow(win);
         });
         this._connect(global.display, 'notify::focus-window', () => {
             const win = global.display.focus_window;
@@ -144,18 +147,18 @@ export class Engine {
         this._saveNow();
         for (const entry of [...this._windows.values()])
             this._untrack(entry);
-        cancelPendingPlacements();
+        dropAllFollows();
         this._saveTimer.cancel();
     }
 
     /**
-     * Put a followed window on a spot. While the placement is in flight
-     * (moved, or on a restore found already there, and not yet found on
-     * the spot by the check), where the window is is not recorded, and
-     * its memory holds the spot it was sent to: a window closed, or a
-     * layout change, before it gets there keeps that spot. Once it is
-     * found on its spot it is recorded as usual; when the check gives up,
-     * the memory keeps the spot until the window changes again.
+     * Put a followed window on a spot. Until it has settled (moved, or on
+     * a restore found already there, and not yet found on the spot by the
+     * check), where the window is is not recorded, and its memory holds
+     * the spot it was sent to: a window closed, or a layout change, before
+     * it gets there keeps that spot. Once it is found on its spot it is
+     * recorded as usual; when the check gives up, the memory keeps the
+     * spot until the window changes again.
      *
      * @param {Entry} entry
      * @param {object} spot
@@ -170,7 +173,7 @@ export class Engine {
                     this._recordSoon(entry);
             },
         });
-        if (placementInFlight(entry.win)) {
+        if (!isSettled(entry.win)) {
             const mem = this._memoryOf(entry);
             const setupKey = this._layout.key;
             // A pin or closed window's spot; a remembered spot is already there.
@@ -262,7 +265,7 @@ export class Engine {
     _untrack(entry) {
         entry.waiter?.cancel();
         entry.recordTimer.cancel();
-        dropPlacement(entry.win);
+        dropFollow(entry.win);
         for (const id of entry.signalIds)
             entry.win.disconnect(id);
         if (entry.shownId)
@@ -282,21 +285,27 @@ export class Engine {
 
     // --- Recording ------------------------------------------------------------
 
+    /** Whether where the window is may be recorded now (see maySave). */
+    _maySave(entry) {
+        return maySave({
+            tracked: entry.phase === 'tracked',
+            layoutChanging: this._settler.settling,
+            settled: isSettled(entry.win),
+        });
+    }
+
     _recordSoon(entry) {
-        if (entry.phase !== 'tracked' || this._settler.settling || placementInFlight(entry.win))
-            return;
-        entry.recordTimer.poke();
+        if (this._maySave(entry))
+            entry.recordTimer.poke();
     }
 
     /**
-     * Record where the window is now, for the current setup. A window
-     * whose placement is in flight is not recorded (see _apply), also not
-     * by the snapshot before a layout change or when it closes.
+     * Record where the window is now, for the current setup, if it may be
+     * (see _maySave): after a move, in the snapshot before a layout
+     * change, and when it closes.
      */
-    _record(entry, force = false) {
-        if (entry.phase !== 'tracked' || (this._settler.settling && !force))
-            return;
-        if (placementInFlight(entry.win))
+    _record(entry) {
+        if (!this._maySave(entry))
             return;
         const mem = this._memoryOf(entry);
         const setupKey = this._layout.key;
@@ -317,7 +326,7 @@ export class Engine {
         this._log.debug(`recording all windows (${reason})`);
         for (const entry of this._trackedEntries()) {
             entry.recordTimer.cancel();
-            this._record(entry, true);
+            this._record(entry);
         }
     }
 
@@ -340,10 +349,10 @@ export class Engine {
         this._log.debug('monitor layout changing; recording paused');
         for (const entry of this._windows.values())
             entry.recordTimer.cancel();
-        // Placements in flight check windows against spots of the layout
-        // that is going away; the restore after the change places windows
-        // for the new one.
-        cancelPendingPlacements();
+        // Follows check windows against spots of the layout that is going
+        // away; the restore after the change follows windows for the new
+        // one.
+        dropAllFollows();
     }
 
     /**
@@ -379,12 +388,25 @@ export class Engine {
                 this._placeNew(entry);
         }
 
-        // Record every window in the new setup once its moves have landed,
-        // so windows the user never moves here still come back here.
-        for (const entry of this._trackedEntries())
-            this._recordSoon(entry);
+        // The windows left where they are have not settled either (see
+        // followUntilSettled). Each is recorded once it has, so windows the
+        // user never moves here still come back here.
+        for (const entry of this._trackedEntries()) {
+            if (isSettled(entry.win))
+                this._followUntilSettled(entry);
+        }
         this._state.lastSetupKey = setupKey;
         this._saveSoon();
+    }
+
+    _followUntilSettled(entry) {
+        followUntilSettled(entry.win, {
+            log: message => this._log.debug(message),
+            onDone: () => {
+                if (this._windows.get(entry.key) === entry)
+                    this._recordSoon(entry);
+            },
+        });
     }
 
     /**
@@ -538,7 +560,7 @@ export class Engine {
 
     _onUnmanaging(entry) {
         const win = entry.win;
-        if (entry.recordTimer.active && !this._settler.settling) {
+        if (entry.recordTimer.active) {
             entry.recordTimer.cancel();
             this._record(entry);
         }
@@ -614,10 +636,14 @@ export class Engine {
     /**
      * Pin a window where it is now, in the current setup. A window that
      * already holds a pin in this setup moves that pin instead of getting
-     * a second one.
+     * a second one. Another pin may be at the same place: two windows can
+     * share a place on purpose, so it is pinned anyway, and the other pins
+     * there are returned.
      *
-     * @returns {{pin: object, moved: boolean}|null} the pin, and whether an
-     *   existing pin was moved; null when the window cannot be pinned
+     * @returns {{pin: object, moved: boolean, samePlace: object[]}|null}
+     *   the pin, whether an existing pin was moved, and the other pins of
+     *   this setup at the same place (see pinsSharingPlace); null when the
+     *   window cannot be pinned
      */
     pinWindow(win) {
         if (!win || this._settler.settling || !isTrackable(win))
@@ -626,8 +652,8 @@ export class Engine {
         if (!wmClass)
             return null;
         const entry = this._track(win, 'tracked');
-        // Pinned where it is now: a placement in flight would move it away.
-        dropPlacement(win);
+        // Pinned where it is now: the check of a placement would move it away.
+        dropFollow(win);
         // Pinned before it was placed: it stays where the user has it.
         this._stopWaiting(entry);
         const setupKey = this._layout.key;
@@ -651,10 +677,14 @@ export class Engine {
             mem.pins[setupKey] = pin.id;
         }
         mem.spots[setupKey] = {...spot, at: now};
+        const workAreas = Object.fromEntries(this._layout.monitors.map(m => [m.id, m.workArea]));
+        const samePlace = pinsSharingPlace(pin, this._pinsFor(setupKey), workAreas, pin.id);
+        const others = samePlace.map(p => `${p.wmClass} "${p.title}"`).join(', ');
         this._log.debug(`${moved ? 'moved the pin of' : 'pinned'} ${describeWindow(win)} at ` +
-            `${describeSpot(spot, this._layout)} in setup "${this.currentSetup.name}"`);
+            `${describeSpot(spot, this._layout)} in setup "${this.currentSetup.name}"` +
+            `${others ? `, same place as the pins of ${others}` : ''}`);
         this._saveNow();
-        return {pin, moved};
+        return {pin, moved, samePlace};
     }
 
     /**

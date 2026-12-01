@@ -3,6 +3,8 @@
 //
 // timers = {add(ms, fn) -> handle, remove(handle)}
 
+import {landedAt, sameRect} from './geometry.js';
+
 /** Milliseconds after the last monitors-changed before the layout counts
  * as settled. Docks bring monitors up one after another over a second or
  * two, and a resume can drop and re-add them. */
@@ -24,20 +26,42 @@ export const RECORD_DEBOUNCE_MS = 500;
 export const SAVE_DEBOUNCE_MS = 2000;
 
 /** A window that was placed is checked once its frame has not changed for
- * this long while it is on the workspace that is shown. Clients ack a new
- * size within a frame or two; a client that moves or resizes the window
- * again on its own does so right after (or right after its workspace is
+ * this long while it is on the workspace that is shown (and, after a
+ * monitor change, one that was not placed has settled then). A client
+ * that moves or resizes the window again on its own does so right after
+ * it has drawn it at its new place (or right after its workspace is
  * shown). */
 export const PLACED_QUIET_MS = 1000;
 
 /** ...but at the latest this long after the wait started counting, even if
  * the frame keeps changing. The wait only starts counting once the window
- * is on the workspace that is shown. */
+ * is on the workspace that is shown and its app has answered the move
+ * (see PlacementCheck). */
 export const LAND_TIMEOUT_MS = 2000;
 
 /** How often a window is placed on its spot at most: the placement, and
  * one more when the check finds it elsewhere. */
 export const PLACE_ATTEMPTS = 2;
+
+/**
+ * Whether where a window is may be saved as its spot now: not while the
+ * monitor layout changes (Mutter moves windows off monitors that go away),
+ * and not before the window has settled (see PlacementCheck): after it was
+ * placed, until it was found on its spot or the check gave up; after a
+ * monitor change, until it has been quiet on the shown workspace. The
+ * snapshot before a monitor change, a window that closes and a move all
+ * go by this.
+ *
+ * @param {object} args
+ * @param {boolean} args.tracked the window was placed as a new window (or
+ *   was there when the extension started)
+ * @param {boolean} args.layoutChanging the monitor layout is changing
+ * @param {boolean} args.settled see PlacementCheck
+ * @returns {boolean}
+ */
+export function maySave({tracked, layoutChanging, settled}) {
+    return tracked && !layoutChanging && settled;
+}
 
 /**
  * Calls onDone once nothing has poked it for `quiet` ms, or `max` ms after
@@ -129,23 +153,49 @@ export class MonitorSettler {
  * again once when it does not. After a monitor change this also covers a
  * window that was already on its spot: that counts as its placement.
  *
- * A Wayland client whose window is on a workspace that is not shown may
- * not ack its new size until that workspace is shown, and some clients
- * move or resize their window on their own right after it is placed (or,
- * after a monitor change, once its workspace is shown). So the check
- * waits until the window is on the workspace that is shown and its frame
- * has been quiet for PLACED_QUIET_MS (at most LAND_TIMEOUT_MS once that
- * wait has started; it then runs to the end, even if the window is hidden
- * again). Until then there is no timeout.
+ * A Wayland app moves and resizes its window only when it draws it again:
+ * often within a frame, but at times many seconds later, and a window on
+ * a workspace that is not shown often only once that workspace is shown.
+ * Until the frame has changed after the move was asked for, or is on its
+ * spot already, the request is pending: the check does not count down,
+ * does not place the window again and does not give up, without a time
+ * limit. A window whose app never draws it again stays pending until the
+ * check is cancelled (the user grabs it, the monitors change, it closes);
+ * it is not saved meanwhile, and the memory keeps the spot it was sent to.
  *
- * When the window is not on its spot, placeAgain() puts it there again
- * and the wait starts over; when it misses again, the check gives up.
+ * A window to be maximized in one direction is maximized once its frame
+ * has arrived at the target (landedAt): maximizing in one direction keeps
+ * the frame's other direction, so a half-tiled window comes back on its
+ * half. Maximizing it before the move has landed would keep its old x and
+ * width.
+ *
+ * Once the request is answered, the check waits until the window is on
+ * the workspace that is shown and its frame has been quiet for
+ * PLACED_QUIET_MS (at most LAND_TIMEOUT_MS once that wait has started; it
+ * then runs to the end, even if the window is hidden again), since some
+ * apps move or resize their window again on their own right after it is
+ * placed (or, after a monitor change, once its workspace is shown). When
+ * the window is not on its spot then, placeAgain() puts it there again and
+ * it all starts over; when it misses again, the check gives up.
+ *
+ * A window that was not placed (`placed` null) is only waited for: it has
+ * settled, and is confirmed, once it has been quiet on the shown
+ * workspace the same way. After a monitor change this is when where it is
+ * counts (see maySave).
+ *
+ * @typedef {{x: number, y: number, width: number, height: number}} Rect
+ * @typedef {object} Placed what putting a window on its spot did
+ * @property {'moved'|'already-there'|'no-monitor'|'not-movable'} result
+ * @property {Rect} [target] the spot's frame in stage coordinates
+ * @property {number} [maximizeLater] maximize flags to set once the frame
+ *   has arrived at the target
  *
  * Callbacks:
+ * - frame(): the window's frame in stage coordinates
  * - isVisible(): the window is on the shown workspace (or on all)
  * - isAtSpot(): the window is on its spot
- * - placeAgain(): place it again; returns applySpot's result
- *   ('moved', 'already-there', or why it could not be placed)
+ * - placeAgain(): place it again; returns a Placed
+ * - maximize(flags): set these maximize flags
  * - onDeferred(): the wait is held back for a hidden workspace (once per
  *   attempt)
  * - onDone(outcome): 'confirmed' (on its spot), 'missed' (not on its spot
@@ -154,12 +204,19 @@ export class MonitorSettler {
 export class PlacementCheck {
     /**
      * @param {{add: Function, remove: Function}} timers
+     * @param {Placed|null} placed how the window was put on its spot:
+     *   'moved' or 'already-there'; null for a window that was not placed,
+     *   which settles once it has been quiet on the shown workspace
      * @param {object} callbacks
      */
-    constructor(timers, {isVisible, isAtSpot, placeAgain, onDeferred = () => {}, onDone}) {
+    constructor(timers, placed, {
+        frame, isVisible, isAtSpot, placeAgain, maximize, onDeferred = () => {}, onDone,
+    }) {
+        this._frame = frame;
         this._isVisible = isVisible;
         this._isAtSpot = isAtSpot;
         this._placeAgain = placeAgain;
+        this._maximize = maximize;
         this._onDeferred = onDeferred;
         this._onDone = onDone;
         this._timer = new QuietTimer(timers, {
@@ -168,8 +225,28 @@ export class PlacementCheck {
             onDone: () => this._check(),
         });
         this.attempt = 1;
-        this.deferred = false;
         this.active = true;
+        this._begin(placed);
+    }
+
+    /** The spot's frame the window was last sent to; null when it was
+     * not placed. */
+    get target() {
+        return this._target;
+    }
+
+    /** Start an attempt: the window was just placed. */
+    _begin(placed) {
+        // A wait from the attempt before: changes seen while placing it
+        // again belong to that attempt.
+        this._timer.cancel();
+        this._placed = placed !== null;
+        this._target = placed?.target ?? null;
+        this._maximizeLater = placed?.maximizeLater ?? 0;
+        this.deferred = false;
+        this._requestFrame = placed?.result === 'moved' ? this._frame() : null;
+        /** The move was asked for and the app has not answered it yet. */
+        this.pending = this._requestFrame !== null;
     }
 
     /** The window was placed, its frame, maximize state or workspace
@@ -177,16 +254,30 @@ export class PlacementCheck {
     changed() {
         if (!this.active)
             return;
-        if (this._timer.active || this._isVisible()) {
+        const frame = this._frame();
+        const landed = this._target !== null && landedAt(frame, this._target);
+        if (this._maximizeLater && landed) {
+            const flags = this._maximizeLater;
+            this._maximizeLater = 0;
+            this._maximize(flags);
+        }
+        if (this.pending && (landed || !sameRect(frame, this._requestFrame, 0) || this._isAtSpot()))
+            this.pending = false;
+
+        if (this._timer.active) {
             this._timer.poke();
-        } else if (!this.deferred) {
-            this.deferred = true;
-            this._onDeferred();
+        } else if (!this._isVisible()) {
+            if (!this.deferred) {
+                this.deferred = true;
+                this._onDeferred();
+            }
+        } else if (!this.pending) {
+            this._timer.poke();
         }
     }
 
     _check() {
-        if (this._isAtSpot()) {
+        if (!this._placed || this._isAtSpot()) {
             this._finish('confirmed');
             return;
         }
@@ -195,14 +286,17 @@ export class PlacementCheck {
             return;
         }
         this.attempt++;
-        this.deferred = false;
-        const result = this._placeAgain();
-        if (result === 'already-there')
+        // Flags left from the first try would be set for its target.
+        this._maximizeLater = 0;
+        const again = this._placeAgain();
+        if (again.result === 'already-there') {
             this._finish('confirmed');
-        else if (result !== 'moved')
+        } else if (again.result !== 'moved') {
             this._finish('missed');
-        else
+        } else {
+            this._begin(again);
             this.changed();
+        }
     }
 
     _finish(outcome) {

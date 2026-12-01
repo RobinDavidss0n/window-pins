@@ -4,13 +4,14 @@ import system from 'system';
 
 import {assignMonitorIds, defaultSetupName, logicalMonitorId, monitorBaseId, setupKeyOf}
     from '../src/lib/setup.js';
-import {atSpot, landedAt, sameRect, toAbsolute, toRelative} from '../src/lib/geometry.js';
+import {atSpot, fitsMaximized, landedAt, sameRect, toAbsolute, toRelative} from '../src/lib/geometry.js';
 import {isAppWindow} from '../src/lib/filter.js';
 import {
-    assignPins, chooseClosedSpot, decideNewWindow, exactTitlePinsSkipped, planPins, planRestore,
-    titleSimilarity, titlesAlike,
+    assignPins, chooseClosedSpot, decideNewWindow, exactTitlePinsSkipped, pinsSharingPlace, planPins,
+    planRestore, titleSimilarity, titlesAlike,
 } from '../src/lib/matching.js';
-import {MonitorSettler, PlacementCheck, QuietTimer} from '../src/lib/timing.js';
+import {pinnedLabel} from '../src/lib/labels.js';
+import {MonitorSettler, PlacementCheck, QuietTimer, maySave} from '../src/lib/timing.js';
 import {
     CLOSED_MAX_AGE_MS, addClosedEntries, closeStaleOpenWindows, emptyState, heldPinIds, newPinId,
     normalizeState, pruneState,
@@ -147,6 +148,25 @@ test('other area size scales and clamps', () => {
     eq(toAbsolute(big, {x: 0, y: 0, width: 1200, height: 900}), {x: 0, y: 0, width: 1200, height: 900});
 });
 
+for (const [name, rel, onArea, maximized, expected] of [
+    ['maximized vertically: x and width from the rect, y and height from the work area',
+        {x: 0, y: 100, width: 640, height: 700, areaWidth: 1280, areaHeight: 1024},
+        {x: 1920, y: 0, width: 1280, height: 1024}, 2, {x: 1920, y: 0, width: 640, height: 1024}],
+    ['maximized horizontally: y and height from the rect, x and width from the work area',
+        {x: 300, y: 200, width: 900, height: 500, areaWidth: 1280, areaHeight: 1024},
+        {x: 1920, y: 0, width: 1280, height: 1024}, 1, {x: 1920, y: 200, width: 1280, height: 500}],
+    ['maximized vertically on a work area of another size: x and width scaled',
+        {x: 640, y: 50, width: 640, height: 900, areaWidth: 1280, areaHeight: 1024},
+        {x: 0, y: 32, width: 1920, height: 1048}, 2, {x: 960, y: 32, width: 960, height: 1048}],
+    ['fully maximized: the rect is its normal size and is kept',
+        {x: 80, y: 68, width: 800, height: 600, areaWidth: 2560, areaHeight: 1408},
+        area, 3, {x: 2000, y: 100, width: 800, height: 600}],
+]) {
+    test(`toAbsolute: ${name}`, () => {
+        eq(toAbsolute(rel, onArea, maximized), expected);
+    });
+}
+
 test('sameRect tolerance', () => {
     eq(sameRect({x: 0, y: 0, width: 10, height: 10}, {x: 2, y: -2, width: 12, height: 8}), true);
     eq(sameRect({x: 0, y: 0, width: 10, height: 10}, {x: 3, y: 0, width: 10, height: 10}), false);
@@ -175,6 +195,70 @@ test('atSpot: monitor, maximize state and, unless fully maximized, the frame', (
     const fs = {monitor: 1, target, maximized: 0, fullscreen: true};
     eq(atSpot(win({maximized: 0, fullscreen: true, frame: {x: 1920, y: 0, width: 1280, height: 1024}}), fs), true);
     eq(atSpot(win({maximized: 0}), fs), false, 'not fullscreen:');
+});
+
+// A frame Mutter reports for a maximized window right after a monitor change
+// can still be the one its app drew on the old monitor.
+const areaA = {x: 0, y: 32, width: 1920, height: 1048};
+const areaB = {x: 1920, y: 0, width: 1280, height: 1024};
+for (const [name, frame, maximized, onArea, fits] of [
+    ['not maximized: any frame fits', {x: 300, y: 300, width: 500, height: 400}, 0, areaA, true],
+    ['vertically: the work area\'s y and height fit, x and width are free',
+        {x: 1920, y: 0, width: 640, height: 1024}, 2, areaB, true],
+    ['vertically: y 2 px and a height up to 16 px off fit (apps round their size)',
+        {x: 1920, y: 2, width: 640, height: 1008}, 2, areaB, true],
+    ['vertically: a height 17 px short does not fit', {x: 1920, y: 0, width: 640, height: 1007}, 2, areaB, false],
+    ['vertically: y 3 px off does not fit', {x: 1920, y: 3, width: 640, height: 1024}, 2, areaB, false],
+    ['vertically: a frame from a monitor without a top bar does not fit',
+        {x: 0, y: 0, width: 960, height: 1048}, 2, areaA, false],
+    ['horizontally: the work area\'s x and width fit, y and height are free',
+        {x: 1920, y: 300, width: 1280, height: 500}, 1, areaB, true],
+    ['horizontally: x off the work area does not fit', {x: 1950, y: 300, width: 1280, height: 500}, 1, areaB, false],
+    ['fully maximized: the work area fits', {x: 0, y: 32, width: 1920, height: 1048}, 3, areaA, true],
+    ['fully maximized: a frame as wide as two monitors does not fit',
+        {x: 0, y: 32, width: 4096, height: 1048}, 3, areaA, false],
+]) {
+    test(`fitsMaximized: ${name}`, () => {
+        eq(fitsMaximized(frame, maximized, onArea), fits);
+    });
+}
+
+// The target of a spot maximized in one direction spans the work area there
+// (toAbsolute), so only the other direction tells two frames apart.
+const halfTarget = {x: 1920, y: 0, width: 640, height: 1024};
+const bandTarget = {x: 1920, y: 300, width: 1280, height: 500};
+for (const [name, frame, maximized, target, landed, exact] of [
+    ['maximized vertically: the frame at the target is on the spot',
+        halfTarget, 2, halfTarget, true, true],
+    ['maximized vertically: y and height do not count',
+        {x: 1920, y: 200, width: 640, height: 600}, 2, halfTarget, true, true],
+    ['maximized vertically: x 3 px off is not on the spot',
+        {...halfTarget, x: 1923}, 2, halfTarget, false, false],
+    ['maximized vertically: a width rounded by the app is on the spot once landed, not exactly',
+        {...halfTarget, width: 630}, 2, halfTarget, true, false],
+    ['maximized vertically: a width 17 px off is not on the spot',
+        {...halfTarget, width: 623}, 2, halfTarget, false, false],
+    ['maximized horizontally: x and width do not count',
+        {x: 2000, y: 300, width: 900, height: 500}, 1, bandTarget, true, true],
+    ['maximized horizontally: y 3 px off is not on the spot',
+        {...bandTarget, y: 303}, 1, bandTarget, false, false],
+    ['not maximized: 2 px off in every direction is on the spot, exactly too',
+        {x: 302, y: 298, width: 502, height: 398}, 0, {x: 300, y: 300, width: 500, height: 400}, true, true],
+    ['not maximized: a size rounded by the app is on the spot once landed, not exactly',
+        {x: 300, y: 300, width: 490, height: 400}, 0, {x: 300, y: 300, width: 500, height: 400}, true, false],
+]) {
+    test(`atSpot: ${name}`, () => {
+        const actual = {monitor: 1, frame, maximized, fullscreen: false};
+        const wanted = {monitor: 1, target, maximized, fullscreen: false};
+        eq([atSpot(actual, wanted), atSpot(actual, wanted, {exact: true})], [landed, exact]);
+    });
+}
+
+test('atSpot: takes frames whose fields are not their own, like Mutter\'s rectangles', () => {
+    const frame = Object.create({x: 1920, y: 0, width: 640, height: 1024});
+    const actual = {monitor: 1, frame, maximized: 2, fullscreen: false};
+    const wanted = {monitor: 1, target: halfTarget, maximized: 2, fullscreen: false};
+    eq([atSpot(actual, wanted), atSpot(actual, wanted, {exact: true})], [true, true]);
 });
 
 // --- filter.js --------------------------------------------------------------
@@ -414,6 +498,87 @@ test('put on pins: a removed held pin falls back to matching', () => {
     eq(pinsOf(planPins([win('1', 'chrome', 'Mail', 'gone')], pins)), [['1', 'b']]);
 });
 
+// Monitor A has the top bar; B is right of it.
+const workAreas = {
+    A: {x: 0, y: 32, width: 1920, height: 1048},
+    B: {x: 1920, y: 0, width: 1280, height: 1024},
+};
+const placeOn = (over = {}) => ({
+    monitor: 'A', workspace: 1, maximized: 0, fullscreen: false,
+    ...over,
+    rect: {x: 100, y: 100, width: 800, height: 600, areaWidth: 1920, areaHeight: 1048, ...over.rect},
+});
+const leftHalf = {x: 0, y: 0, width: 960, height: 1048};
+
+for (const [name, spotOver, pinOver, same] of [
+    ['a pin with the same rect, monitor and workspace shares the place', {}, {}, true],
+    ['a rect within 2 px in every direction is the same place', {},
+        {rect: {x: 102, y: 98, width: 802, height: 598}}, true],
+    ['a rect 3 px off is another place', {}, {rect: {x: 103}}, false],
+    ['an overlapping pin is another place', {}, {rect: {x: 300}}, false],
+    ['a pin on another monitor is another place', {}, {monitor: 'B'}, false],
+    ['a pin on another workspace is another place', {}, {workspace: 2}, false],
+    ['a pin on all workspaces shares the place on any workspace', {}, {workspace: -1}, true],
+    ['a window on all workspaces shares the place of a pin on any workspace', {workspace: -1},
+        {workspace: 2}, true],
+    ['a pin saved on a work area of another size is compared at this size', {},
+        {rect: {x: 200, y: 200, width: 1600, height: 1200, areaWidth: 3840, areaHeight: 2096}}, true],
+    ['the other half of a monitor is another place', {maximized: 2, rect: leftHalf},
+        {maximized: 2, rect: {...leftHalf, x: 960}}, false],
+    ['maximized vertically on the same half is the same place, whatever height was saved',
+        {maximized: 2, rect: leftHalf}, {maximized: 2, rect: {...leftHalf, y: 200, height: 500}}, true],
+    ['maximized horizontally on the same band is the same place, whatever width was saved',
+        {maximized: 1, rect: {x: 0, y: 0, width: 1920, height: 524}},
+        {maximized: 1, rect: {x: 300, y: 0, width: 900, height: 524}}, true],
+    ['two fully maximized pins share the place, whatever their normal size', {maximized: 3},
+        {maximized: 3, rect: {x: 500, width: 300}}, true],
+    ['a fully maximized pin and one at its normal size are different places', {maximized: 3}, {}, false],
+    ['two fullscreen pins on one monitor share the place', {fullscreen: true},
+        {fullscreen: true, rect: {x: 500}}, true],
+    ['a fullscreen pin and one that is not are different places', {fullscreen: true}, {}, false],
+]) {
+    test(`same place: ${name}`, () => {
+        const other = {id: 'other', wmClass: 'app', title: 't', setupKey: 'S', ...placeOn(pinOver)};
+        eq(pinsSharingPlace(placeOn(spotOver), [other], workAreas).map(p => p.id), same ? ['other'] : []);
+    });
+}
+
+test('same place: the window\'s own pin does not count; every other pin there does, in order', () => {
+    const at = id => ({id, wmClass: 'app', title: id, setupKey: 'S', ...placeOn()});
+    const pins = [at('one'), at('own'), {...at('elsewhere'), ...placeOn({rect: {x: 900}})}, at('two')];
+    eq(pinsSharingPlace(placeOn(), pins, workAreas, 'own').map(p => p.id), ['one', 'two']);
+    eq(pinsSharingPlace(placeOn(), [at('own')], workAreas, 'own'), []);
+    eq(pinsSharingPlace(placeOn(), [], workAreas), []);
+});
+
+// --- labels.js --------------------------------------------------------------
+
+const clockify = {wmClass: 'chrome-clockify', appName: 'Clockify', title: 'Clockify'};
+const inbox = {wmClass: 'chrome', appName: 'Google Chrome', title: 'Inbox - Gmail'};
+for (const [name, args, expected] of [
+    ['pinned where no other pin is', {moved: false, samePlace: []}, 'Pinned'],
+    ['pin moved where no other pin is', {moved: true, samePlace: []}, 'Pin moved'],
+    ['pinned where a pin of another app is: named by its app',
+        {moved: false, samePlace: [clockify]}, 'Pinned · same place as the Clockify pin'],
+    ['pin moved where a pin of another app is',
+        {moved: true, samePlace: [clockify]}, 'Pin moved · same place as the Clockify pin'],
+    ['pinned where a pin of the same app is: named by its title',
+        {moved: false, samePlace: [inbox]}, 'Pinned · same place as the "Inbox - Gmail" pin'],
+    ['a long title is shortened',
+        {moved: false, samePlace: [{...inbox, title: 'Gmail - Inbox (12) - someone@example.org - Example AB e-post'}]},
+        'Pinned · same place as the "Gmail - Inbox (12) - someone@…" pin'],
+    ['a pin of the same app without a title is named by its app',
+        {moved: false, samePlace: [{...inbox, title: ''}]}, 'Pinned · same place as the Google Chrome pin'],
+    ['pinned where two other pins are', {moved: false, samePlace: [clockify, inbox]},
+        'Pinned · same place as 2 other pins'],
+    ['pin moved where three other pins are', {moved: true, samePlace: [clockify, inbox, clockify]},
+        'Pin moved · same place as 3 other pins'],
+]) {
+    test(`pinned label: ${name}`, () => {
+        eq(pinnedLabel({wmClass: 'chrome', ...args}), expected);
+    });
+}
+
 // --- timing.js --------------------------------------------------------------
 
 test('quiet timer waits for quiet', () => {
@@ -491,16 +656,32 @@ test('monitor settler: one start and one settle per burst', () => {
     eq(events, ['start@0', 'settled@2900', 'start@2900', 'settled@4400']);
 });
 
-// A placed window as PlacementCheck sees it.
-function placed(t, {visible = true, atSpot: at = true, again = 'moved'} = {}) {
-    const w = {visible, at, again, events: [], placedAgain: 0};
-    w.check = new PlacementCheck(t, {
+// A window as PlacementCheck sees it: its frame, whether it is on the shown
+// workspace and on its spot. `request`: it was moved to `checkTarget`
+// ({maximizeLater}); left out: it was found on its spot; null: it was not
+// placed (settling after a monitor change). Placing it again puts its
+// frame on the target at once, unless `again` changes that.
+const checkTarget = {x: 1920, y: 0, width: 640, height: 1024};
+function placed(t, {
+    visible = true, atSpot: at = true, again = 'moved', frame = checkTarget, request, maximize = () => {},
+} = {}) {
+    const w = {visible, at, again, target: checkTarget, frame: {...frame}, events: [], placedAgain: 0};
+    const first = request === null ? null
+        : request === undefined ? {result: 'already-there', target: checkTarget, maximizeLater: 0}
+            : {result: 'moved', target: checkTarget, maximizeLater: request.maximizeLater ?? 0};
+    w.check = new PlacementCheck(t, first, {
+        frame: () => w.frame,
         isVisible: () => w.visible,
         isAtSpot: () => w.at,
         placeAgain: () => {
             w.placedAgain++;
             w.events.push(`again@${t.now}`);
-            return typeof w.again === 'function' ? w.again() : w.again;
+            const result = typeof w.again === 'function' ? w.again() : w.again;
+            return {result, target: checkTarget, maximizeLater: 0};
+        },
+        maximize: flags => {
+            w.events.push(`maximize ${flags}@${t.now}`);
+            maximize(flags);
         },
         onDeferred: () => w.events.push(`deferred@${t.now}`),
         onDone: outcome => w.events.push(`${outcome}@${t.now}`),
@@ -634,6 +815,178 @@ test('placement check: cancelled, it never checks or calls back', () => {
     eq(w.events, []);
     eq(w.check.active, false);
 });
+
+// Waiting for the app: a Wayland app moves and resizes its window only when
+// it draws it again, at times many seconds later, or once its workspace is
+// shown.
+const away = {x: 300, y: 300, width: 500, height: 400};
+
+test('placement check: while the app has not moved the window it is neither checked nor placed again', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: {maximizeLater: 2}});
+    w.check.changed();
+    t.advance(10000);
+    w.check.changed(); // another workspace is shown and back
+    t.advance(10000);
+    eq(w.events, []);
+    eq([w.check.active, w.check.pending], [true, true]);
+});
+
+test('placement check: a window that lands late is maximized as its spot is, then confirmed', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: {maximizeLater: 2},
+        maximize: () => (w.at = true)});
+    w.check.changed();
+    t.advance(29000);
+    w.frame = {...w.target}; // the app draws it at last
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['maximize 2@29000', 'confirmed@30000']);
+    eq(w.check.pending, false);
+});
+
+test('placement check: a move that lands at once is not waited for, and is maximized at once', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, request: {maximizeLater: 2}, maximize: () => (w.at = true)});
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['maximize 2@0', 'confirmed@1000']);
+});
+
+test('placement check: a window already on its spot right after the request is not waited for', () => {
+    // A maximized window Mutter moved to another monitor at once.
+    const t = new FakeTimers();
+    const w = placed(t, {frame: {x: 1920, y: 0, width: 1280, height: 1024}, request: {}});
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['confirmed@1000']);
+});
+
+test('placement check: an app that moves the window elsewhere gets it placed again once', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: {}, again: () => {
+        w.frame = {...w.target};
+        w.at = true;
+        return 'moved';
+    }});
+    w.check.changed();
+    t.advance(3000);
+    w.frame = {...away, x: 600}; // the app draws it, but not on its spot
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['again@4000', 'confirmed@5000']);
+});
+
+test('placement check: placed again, it waits for the app again, and is given up when elsewhere again', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: {}});
+    w.check.changed();
+    w.frame = {...away, x: 600};
+    w.check.changed();
+    t.advance(1000);
+    eq(w.events, ['again@1000'], 'placed again:');
+    t.advance(20000);
+    eq(w.events, ['again@1000'], 'waiting for the app:');
+    w.frame = {...away, x: 700};
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['again@1000', 'missed@22000']);
+});
+
+test('placement check: changes seen while placing it again do not count for the new attempt', () => {
+    // Mutter emits position-changed and the like while the window is moved.
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: {}, again: () => {
+        w.check.changed();
+        return 'moved';
+    }});
+    w.check.changed();
+    w.frame = {...away, x: 600};
+    w.check.changed();
+    t.advance(30000);
+    eq(w.events, ['again@1000']);
+    eq(w.check.pending, true);
+});
+
+test('placement check: on a hidden workspace it waits for the app and for the workspace', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {visible: false, atSpot: false, frame: away, request: {maximizeLater: 2},
+        maximize: () => (w.at = true)});
+    w.check.changed();
+    t.advance(60000);
+    eq(w.events, ['deferred@0'], 'hidden, app not responding:');
+    w.visible = true;
+    w.check.changed(); // its workspace is shown; the app still does not respond
+    t.advance(60000);
+    eq(w.events, ['deferred@0'], 'shown, app not responding:');
+    w.frame = {...w.target};
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['deferred@0', 'maximize 2@120000', 'confirmed@121000']);
+});
+
+test('placement check: an app that responds while the workspace is hidden is checked once it is shown', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {visible: false, frame: away, request: {}});
+    w.check.changed();
+    w.frame = {...w.target};
+    w.check.changed();
+    t.advance(60000);
+    eq(w.events, ['deferred@0']);
+    w.visible = true;
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['deferred@0', 'confirmed@61000']);
+});
+
+test('placement check: cancelled while waiting for the app, nothing happens when the window lands later', () => {
+    // The user grabs it, the monitors change, or it closes.
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: {maximizeLater: 2}});
+    w.check.changed();
+    t.advance(5000);
+    w.check.cancel();
+    w.frame = {...w.target};
+    w.check.changed();
+    t.advance(10000);
+    eq(w.events, []);
+    eq(w.check.active, false);
+});
+
+test('settle check: a window that was not placed has settled once quiet on the shown workspace', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: null});
+    w.check.changed();
+    t.advance(600);
+    w.check.changed(); // Mutter moved it off a monitor that went away
+    t.advance(5000);
+    eq(w.events, ['confirmed@1600']);
+});
+
+test('settle check: a window that was not placed, on a hidden workspace, settles only once shown', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {visible: false, atSpot: false, frame: away, request: null});
+    w.check.changed();
+    t.advance(60000);
+    eq(w.events, ['deferred@0']);
+    w.visible = true;
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['deferred@0', 'confirmed@61000']);
+});
+
+
+for (const [name, args, expected] of [
+    ['a placed window that has settled may be saved', {tracked: true, layoutChanging: false, settled: true}, true],
+    ['a new window not placed yet may not', {tracked: false, layoutChanging: false, settled: true}, false],
+    ['nothing may be saved while the monitor layout changes',
+        {tracked: true, layoutChanging: true, settled: true}, false],
+    ['a window that has not settled may not', {tracked: true, layoutChanging: false, settled: false}, false],
+]) {
+    test(`may save: ${name}`, () => {
+        eq(maySave(args), expected);
+    });
+}
 
 // --- state.js ---------------------------------------------------------------
 

@@ -9,18 +9,14 @@ import St from 'gi://St';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {SHORT_TITLE_MAX, shorten} from '../lib/labels.js';
 import {gtypeName} from './gtype.js';
 
 const MAX_LABEL = 48;
 
-function shorten(text, max = MAX_LABEL) {
-    const t = (text ?? '').replace(/\s+/g, ' ').trim();
-    return t.length > max ? `${t.slice(0, max - 1)}…` : t;
-}
-
 function pinLabel(pin) {
     const app = pin.appName || pin.wmClass;
-    return pin.title ? shorten(`${app} — ${pin.title}`) : shorten(app);
+    return shorten(pin.title ? `${app} — ${pin.title}` : app, MAX_LABEL);
 }
 
 /**
@@ -156,7 +152,7 @@ class Indicator extends PanelMenu.Button {
         // it is not obvious which window counts as focused.
         const focused = this._engine.focusedWindow();
         this._pinItem.setSensitive(Boolean(focused) && !this._engine.settling);
-        const title = shorten(focused?.get_title() ?? '', 30);
+        const title = shorten(focused?.get_title() ?? '', SHORT_TITLE_MAX);
         this._pinItem.label.text = title
             ? `Pin this window here (${title})`
             : 'Pin this window here';

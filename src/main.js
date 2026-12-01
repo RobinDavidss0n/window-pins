@@ -11,6 +11,7 @@ import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {pinnedLabel} from './lib/labels.js';
 import {Engine} from './shell/engine.js';
 import {Indicator} from './shell/indicator.js';
 import {Logger} from './shell/log.js';
@@ -69,7 +70,7 @@ export default class WindowPins {
     _addUi() {
         if (this._indicator)
             return;
-        this._indicator = new Indicator(this._engine, () => this._pinFocused());
+        this._indicator = new Indicator(this._engine, () => this._pinFromMenu());
         Main.panel.addToStatusArea(this._extension.uuid, this._indicator);
         for (const [name, run] of Object.entries(SHORTCUTS)) {
             Main.wm.addKeybinding(name, this._settings,
@@ -105,10 +106,32 @@ export default class WindowPins {
             Gio.ThemedIcon.new('view-pin-symbolic'), label, null);
     }
 
+    _showPinned(win, result) {
+        this._showOsd(win.get_monitor(), pinnedLabel({
+            moved: result.moved,
+            wmClass: win.get_wm_class(),
+            samePlace: result.samePlace,
+        }));
+    }
+
     _pinFromShortcut() {
+        if (this._engine.settling) {
+            this._showOsd(null, SETTLING_LABEL);
+            return;
+        }
         const {win, result} = this._pinFocused();
-        const label = !result ? "Can't pin this window" : result.moved ? 'Pin moved' : 'Pinned';
-        this._showOsd(result ? win.get_monitor() : null, label);
+        if (result)
+            this._showPinned(win, result);
+        else
+            this._showOsd(null, "Can't pin this window");
+    }
+
+    // The menu shows what it pins in the item itself; the OSD only warns
+    // that another pin is at the same place.
+    _pinFromMenu() {
+        const {win, result} = this._pinFocused();
+        if (result?.samePlace.length)
+            this._showPinned(win, result);
     }
 
     _putWindowsOnPinsFromShortcut() {

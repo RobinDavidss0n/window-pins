@@ -102,7 +102,9 @@ The pin icon in the top bar opens the menu:
   rename it. An empty name gives back the default.
 - **Pin this window here** pins the focused window at its current place,
   for the current setup. Pinning a window that already has a pin in this
-  setup moves that pin.
+  setup moves that pin. When another pin of this setup is at the same
+  place, the window is pinned anyway (two windows may share a place on
+  purpose), and an OSD says so, as for Super+Ctrl+P below.
 - **Put windows on their pins** puts every open window that has a pin in
   this setup on it (see "Putting windows on their pins" below). Windows
   without a pin here are not touched.
@@ -116,16 +118,24 @@ The pin icon in the top bar opens the menu:
 Shortcuts:
 
 - **Super+Ctrl+P** pins the focused window here, like the menu item, and
-  briefly shows "Pinned", "Pin moved" or "Can't pin this window".
+  briefly shows "Pinned", "Pin moved" or "Can't pin this window". When
+  another pin of this setup is at the same place, it adds which: "Pinned ·
+  same place as the Clockify pin" (the other pin's app, or its title when
+  it is a pin of the same app), or "Pin moved · same place as 2 other
+  pins". The same place is the same monitor and workspace (a pin on all
+  workspaces shares any), and the same frame within 2 px, as the window
+  gets it there: two maximized windows share their place, windows that
+  overlap or sit on the two halves of a monitor do not. The window's own
+  pin does not count.
 - **Super+Ctrl+Alt+P** puts every window that has a pin in this setup on
   it, like the menu item, and shows "Put 3 windows on their pins" (the
   number of windows) or "No pinned windows here".
 - **Super+Ctrl+Shift+P** puts the focused window on its pin, and shows
   "Put on its pin" or "No pin for this window".
 
-While the monitors are changing, the two put shortcuts do nothing and
-show "Monitors are changing"; the windows are put back once the layout
-has settled anyway.
+While the monitors are changing, the shortcuts do nothing and show
+"Monitors are changing": windows are where GNOME moved them for the
+moment, and are put back once the layout has settled anyway.
 
 ### Putting windows on their pins
 
@@ -163,8 +173,25 @@ window was on top of which is remembered too: after the windows are put
 back, they are raised in that order, so overlapping windows end up
 stacked as before. The focus does not change.
 
+After a monitor change, where a window is counts only once it has
+settled: the windows of steps 1 and 2 once they are checked on their
+spot (see below), the others once they have been on the workspace that
+is shown without moving for a second. GNOME moves windows off monitors
+that went away, but a Wayland app draws its window at the new place
+only later, on a hidden workspace often only once that workspace is
+shown, and until then GNOME reports where the window was before. Where
+a window that has not settled is, is never remembered: not when it
+moves, not when the monitors change again, and not when it closes. Nor
+is a maximized window whose frame does not fill its work area in the
+direction it is maximized in. One case still slips through: a window on
+the shown workspace that window-pins left alone, whose app does not
+draw it again after GNOME moved it. GNOME offers extensions no way to
+see that such a move still waits for the app, so after a quiet second
+it is remembered where GNOME reports it.
+
 A window tiled to half of a monitor (Super+Left/Right, or dragged to
-the edge) comes back on that half, maximized vertically. GNOME offers
+the edge) comes back on that half, maximized vertically, at the full
+height of the work area whatever height was saved with it. GNOME offers
 extensions no way to put a window in its edge-tile mode, so it is not
 edge-tiled in GNOME's sense: it looks the same, and Super+Left/Right
 tile it again. A pin made on a tiled window keeps that half too. Apps
@@ -182,6 +209,17 @@ window is not on its spot then, it is placed there once more; if it
 still does not stay, it is left where it is. Until it is found on its
 spot, where it is is not remembered: a window closed before then leaves
 the spot it was sent to.
+
+A Wayland app moves and resizes its window only when it draws it again,
+which some apps do many seconds later, or only once the window's
+workspace is shown. Until the window has moved after window-pins moved
+it (or is on its spot), the check waits for the app, as long as it
+takes: the window is not placed again, not given up on, and not
+remembered where it is. A window to be maximized in one direction is
+maximized once it has arrived. The wait ends when the app draws the
+window, you grab it, the monitors change or it closes; a window whose
+app never draws it again stays where it is, and the spot it was sent to
+stays remembered.
 
 When a new window opens, window-pins waits until its title has settled
 (1 s without a change, at most 3 s after it is shown, because browsers and
@@ -244,8 +282,9 @@ gsettings --schemadir ~/.local/share/gnome-shell/extensions/window-pins@robindav
 ## Development
 
 - `make test` runs the tests of the decision logic (setup keys, matching
-  windows to pins and closed windows, rect conversion, settle timing,
-  checking placed windows, state pruning), which has no GNOME Shell
+  windows to pins and closed windows, pins at the same place, OSD texts,
+  rect conversion, settle timing, checking placed windows, state
+  pruning), which has no GNOME Shell
   imports, with `gjs`.
 - `make test-nested` runs an end-to-end check in a headless GNOME Shell
   on its own D-Bus session, with virtual monitors turned on and off and

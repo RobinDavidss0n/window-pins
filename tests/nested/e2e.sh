@@ -95,7 +95,10 @@ EXT="Main.extensionManager.lookup('$WP_UUID').stateObj._impl"
 osd_text() {
     ev "(() => { const o = Main.osdWindowManager._osdWindows[$1]; return o.visible ? o._label.text : 'hidden'; })()"
 }
+# Text of the OSD on the monitor shown when no window is involved.
+current_osd() { osd_text "$(ev 'global.display.get_current_monitor()')"; }
 setup_name() { ev "$ENGINE.currentSetup.name"; }
+focus() { with_win "$1" "w.activate(global.get_current_time()); return 'ok'" > /dev/null; sleep 0.5; }
 
 step "open two windows of one app; nothing is pinned, so they stay where GNOME put them"
 pids+=("$(open_app org.example.Alpha 'Alpha one' 'Alpha two@300=Alpha two')")
@@ -222,7 +225,7 @@ restore_log=$(tail -n +"$((log_mark + 1))" "$work/shell.log")
 grep -a -q '"Tile hidden" is on a hidden workspace' <<< "$restore_log" &&
     echo "   ok: the wait is held back for the hidden workspace" ||
     { echo "   FAIL: no held-back wait logged"; fails=$((fails + 1)); }
-grep -a -q '"Tile hidden" did not reach its spot' <<< "$restore_log" &&
+grep -a -q -E '"Tile hidden" (moved off its spot|did not stay)' <<< "$restore_log" &&
     { echo "   FAIL: the wait timed out while its workspace was hidden"; fails=$((fails + 1)); } ||
     echo "   ok: no timeout while its workspace was hidden"
 show_workspace 1
@@ -319,7 +322,7 @@ expect_eq "where the hidden window was moved is not recorded" "$(saved_rect 'Ste
 restore_log=$(tail -n +"$((log_mark + 1))" "$work/shell.log")
 for title in "Steady shown" "Steady hidden"; do
     expect_eq "\"$title\" placed again once" \
-        "$(grep -a -c "\"$title\" is not on its spot" <<< "$restore_log")" 1
+        "$(grep -a -c "\"$title\" moved off its spot" <<< "$restore_log")" 1
     grep -a -q "\"$title\" is on its spot after placing it again" <<< "$restore_log" &&
         echo "   ok: \"$title\" confirmed on its spot" ||
         { echo "   FAIL: \"$title\" not confirmed on its spot"; fails=$((fails + 1)); }
@@ -327,6 +330,137 @@ done
 show_workspace 0
 close_win "Steady shown"
 close_win "Steady hidden"
+sleep 1
+
+# The saved spot of a window in a setup, read back.
+saved_spot() {
+    with_win "$1" "const s = $ENGINE._state.openWindows[String(w.get_stable_sequence())].spots[${2:-$ENGINE.currentSetup.key}];
+        return s ? JSON.stringify([s.rect.x, s.rect.y, s.rect.width, s.rect.height, s.maximized]) : 'none'"
+}
+# Whether the window's saved spot in this setup is where the window is.
+saved_where_it_is() {
+    with_win "$1" "const s = $ENGINE._state.openWindows[String(w.get_stable_sequence())].spots[$ENGINE.currentSetup.key];
+        if (!s) return 'no spot';
+        const a = global.workspace_manager.get_active_workspace().get_work_area_for_monitor(w.get_monitor());
+        const r = w.get_frame_rect();
+        const saved = [s.rect.x + a.x, s.rect.y + a.y, s.rect.width, s.rect.height, s.maximized].join(' ');
+        const now = [r.x, r.y, r.width, r.height, w.get_maximize_flags()].join(' ');
+        return saved === now ? 'yes' : 'saved ' + saved + ', is at ' + now"
+}
+# Wait (at most 10 s) until a command prints the expected text.
+wait_for() {
+    local expected=$1
+    shift
+    for _ in $(seq 100); do
+        [[ $("$@") == "$expected" ]] && return
+        sleep 0.1
+    done
+}
+
+# A Wayland app moves and resizes its window only when it draws it again.
+# The app is stopped while monitor B comes back, so the restore's move to
+# its half waits for it far longer than the check's second of quiet; B
+# goes off and on again meanwhile.
+step "a window whose app answers the move late lands on its half, maximized vertically, and is saved so"
+paused_pid=$(open_app org.example.Paused 'Paused tile')
+pids+=("$paused_pid")
+settle
+move "Paused tile" 2300 300 500 400
+focus "Paused tile"
+super_key Left
+sleep 1.5
+paused_tiled=$(frame_flags "Paused tile")
+expect_eq "tiled to the left half of B" "$paused_tiled" '"1 1920 0 640 1024 2"'
+gjs -m "$here/display.js" only Meta-0 > /dev/null
+settle
+with_win "Paused tile" "w.unmaximize(); return 'ok'" > /dev/null
+sleep 0.5
+move "Paused tile" 300 300 500 400
+sleep 1
+expect_eq "untiled in 'A only'" "$(frame_flags 'Paused tile')" '"0 300 300 500 400 0"'
+log_mark=$(wc -l < "$work/shell.log")
+kill -STOP "$paused_pid"
+gjs -m "$here/display.js" all > /dev/null
+settle 5
+docked_key=$(ev "$ENGINE.currentSetup.key")
+gjs -m "$here/display.js" only Meta-0 > /dev/null
+settle
+expect_eq "its spot in '2 monitors' is still its half" "$(saved_spot 'Paused tile' "$docked_key")" '"[0,0,640,1024,2]"'
+gjs -m "$here/display.js" all > /dev/null
+settle 5
+kill -CONT "$paused_pid"
+wait_for "$paused_tiled" frame_flags "Paused tile"
+expect_eq "on its half, maximized vertically, once its app draws it" "$(frame_flags 'Paused tile')" "$paused_tiled"
+wait_for '"[0,0,640,1024,2]"' saved_spot "Paused tile"
+expect_eq "saved on its half, maximized vertically" "$(saved_spot 'Paused tile')" '"[0,0,640,1024,2]"'
+paused_log=$(tail -n +"$((log_mark + 1))" "$work/shell.log")
+grep -a -q '"Paused tile" never moved to its spot' <<< "$paused_log" &&
+    echo "   ok: logged that it never moved before B went off again" ||
+    { echo "   FAIL: no 'never moved' line"; fails=$((fails + 1)); }
+grep -a -q -E '"Paused tile" (moved off its spot|did not stay)' <<< "$paused_log" &&
+    { echo "   FAIL: placed again or given up while its app was stopped"; fails=$((fails + 1)); } ||
+    echo "   ok: not placed again or given up while its app was stopped"
+close_win "Paused tile"
+sleep 1
+
+# Monitor A goes away with a tiled window on its hidden workspace 1, its
+# app stopped: GNOME moves the window to B, but reports the frame its app
+# drew on A until the app draws it again.
+step "a window GNOME moves off a monitor that goes away is saved in the new setup once drawn there and shown"
+lost_pid=$(open_app org.example.Lost 'Lost tile')
+pids+=("$lost_pid")
+settle
+move "Lost tile" 300 300 500 400
+focus "Lost tile"
+super_key Left
+sleep 1.5
+with_win "Lost tile" "w.change_workspace_by_index(1, false); return 'ok'" > /dev/null
+sleep 1
+lost_tiled=$(frame_flags "Lost tile")
+expect_eq "tiled to the left half of A, maximized vertically" "${lost_tiled:0:3}${lost_tiled: -2}" '"0 2"'
+kill -STOP "$lost_pid"
+gjs -m "$here/display.js" only Meta-1 > /dev/null
+settle 4
+expect_eq "setup" "$(setup_name)" '"1 monitor (2)"'
+expect_eq "nothing saved for it in the new setup yet" "$(saved_spot 'Lost tile')" '"none"'
+kill -CONT "$lost_pid"
+show_workspace 1
+wait_for '"yes"' saved_where_it_is "Lost tile"
+expect_eq "saved where it is once drawn and shown" "$(saved_where_it_is 'Lost tile')" '"yes"'
+show_workspace 0
+gjs -m "$here/display.js" all > /dev/null
+settle
+close_win "Lost tile"
+sleep 1
+
+# Spots saved from a stale frame hold another monitor's y and height.
+step "a half-tiled spot saved with a wrong height comes back on its half at the work area's height"
+pids+=("$(open_app org.example.Stale 'Stale tile')")
+settle
+move "Stale tile" 2300 300 500 400
+focus "Stale tile"
+super_key Left
+sleep 1.5
+expect_eq "tiled to the left half of B" "$(frame_flags 'Stale tile')" '"1 1920 0 640 1024 2"'
+docked_key=$(ev "$ENGINE.currentSetup.key")
+gjs -m "$here/display.js" only Meta-0 > /dev/null
+settle
+with_win "Stale tile" "const s = $ENGINE._state.openWindows[String(w.get_stable_sequence())].spots[$docked_key];
+    s.rect.y = 200; s.rect.height = 600; return 'ok'" > /dev/null
+expect_eq "its spot in '2 monitors' made stale" "$(saved_spot 'Stale tile' "$docked_key")" '"[0,200,640,600,2]"'
+with_win "Stale tile" "w.unmaximize(); return 'ok'" > /dev/null
+sleep 0.5
+move "Stale tile" 300 300 500 400
+sleep 1
+log_mark=$(wc -l < "$work/shell.log")
+gjs -m "$here/display.js" all > /dev/null
+settle
+expect_eq "on its half at full height" "$(frame_flags 'Stale tile')" '"1 1920 0 640 1024 2"'
+expect_eq "saved at full height" "$(saved_spot 'Stale tile')" '"[0,0,640,1024,2]"'
+tail -n +"$((log_mark + 1))" "$work/shell.log" | grep -a -q -E '"Stale tile" (moved off its spot|is not on its spot|did not stay)' &&
+    { echo "   FAIL: not found on its spot at once"; fails=$((fails + 1)); } ||
+    echo "   ok: found on its spot at once"
+close_win "Stale tile"
 sleep 1
 
 # A window sent to a spot on hidden workspace 1 whose client is stopped
@@ -539,6 +673,90 @@ ev "$EXT._pinFromShortcut()" > /dev/null
 expect_eq "OSD without a window to pin" "$(osd_text "$(ev 'global.display.get_current_monitor()')")" "\"Can't pin this window\""
 ev "$ENGINE.removePin($ENGINE.pinsFor($ENGINE.currentSetup.key).find(p => p.title === 'Alpha one').id)" > /dev/null
 
+step "Super+Ctrl+P while the monitors change pins nothing and says so"
+pin_key() { press_keys Super_L Control_L p; sleep 0.3; }
+pin_count() { ev "String($ENGINE._state.pins.length)"; }
+with_win "Alpha one" "w.activate(global.get_current_time()); return 'ok'" > /dev/null
+sleep 0.5
+pins_before=$(pin_count)
+gjs -m "$here/display.js" only Meta-0 > /dev/null
+expect_eq "monitors changing" "$(ev "String($ENGINE.settling)")" '"true"'
+pin_key
+expect_eq "OSD for Super+Ctrl+P while the monitors change" "$(current_osd)" '"Monitors are changing"'
+expect_eq "nothing pinned while the monitors change" "$(pin_count)" "$pins_before"
+settle
+gjs -m "$here/display.js" all > /dev/null
+settle
+
+# Monitor B (index 1) has no top bar: its work area is the whole monitor.
+step "pinning where another pin is: it is pinned anyway, and Super+Ctrl+P and the menu item say so"
+wait_osd_hidden() {
+    for _ in $(seq 100); do
+        [[ $(osd_text "$1") == '"hidden"' ]] && return
+        sleep 0.1
+    done
+}
+remove_pin_of() {
+    ev "$ENGINE.removePin($ENGINE.pinsFor($ENGINE.currentSetup.key).find(p => p.title === '$1').id)" > /dev/null
+}
+menu_pin() {
+    ev "(() => { const i = Main.panel.statusArea['$WP_UUID']; i.menu.open(false);
+      i._pinItem.activate(null); i.menu.close(false); return 'ok'; })()" > /dev/null
+    sleep 0.3
+}
+pids+=("$(open_app org.example.Spot 'Spot one' 'Spot two' 'Spot three')")
+pids+=("$(open_app org.example.Other 'Other one')")
+settle
+for title in "Other one" "Spot one" "Spot two"; do move "$title" 2000 100 500 400; done
+move "Spot three" 2100 150 500 400
+sleep 1
+focus "Other one"
+pin_key
+expect_eq "OSD for the first pin at a place" "$(osd_text 1)" '"Pinned"'
+wait_osd_hidden 1
+pin_key
+expect_eq "OSD for moving a pin where only it is" "$(osd_text 1)" '"Pin moved"'
+wait_osd_hidden 1
+focus "Spot one"
+pin_key
+expect_eq "OSD for a pin where another app's pin is" "$(osd_text 1)" \
+    '"Pinned · same place as the org.example.Other pin"'
+wait_osd_hidden 1
+focus "Spot two"
+pin_key
+expect_eq "OSD for a pin where two other pins are" "$(osd_text 1)" '"Pinned · same place as 2 other pins"'
+expect_eq "all three pinned" \
+    "$(ev "$ENGINE.pinsFor($ENGINE.currentSetup.key).map(p => p.title)
+        .filter(t => /^(Spot|Other) /.test(t)).sort().join(',')")" \
+    '"Other one,Spot one,Spot two"'
+wait_osd_hidden 1
+remove_pin_of "Other one"
+pin_key
+expect_eq "OSD for a pin moved where a pin of the same app is" "$(osd_text 1)" \
+    '"Pin moved · same place as the \"Spot one\" pin"'
+wait_osd_hidden 1
+focus "Spot three"
+pin_key
+expect_eq "OSD for a pin overlapping others" "$(osd_text 1)" '"Pinned"'
+wait_osd_hidden 1
+focus "Spot three"
+menu_pin
+expect_eq "no OSD from the menu item where no other pin is" "$(osd_text 1)" '"hidden"'
+move "Spot three" 2000 100 500 400
+sleep 1
+focus "Spot three"
+menu_pin
+expect_eq "OSD from the menu item where other pins are" "$(osd_text 1)" \
+    '"Pin moved · same place as 2 other pins"'
+wait_osd_hidden 1
+
+for title in "Spot one" "Spot two" "Spot three"; do
+    remove_pin_of "$title"
+    close_win "$title"
+done
+close_win "Other one"
+sleep 1
+
 # The shortcuts are pressed on a virtual keyboard, so their default keys in
 # the schema are what is tested. The only other pin of this setup now is
 # "Alpha two", with Exact title on and its window closed: "Alpha one" and
@@ -546,7 +764,6 @@ ev "$ENGINE.removePin($ENGINE.pinsFor($ENGINE.currentSetup.key).find(p => p.titl
 step "put windows on their pins: Super+Ctrl+Alt+P for all, Super+Ctrl+Shift+P for the focused one"
 put_all() { press_keys Super_L Control_L Alt_L p; sleep 0.3; }
 put_focused() { press_keys Super_L Control_L Shift_L p; sleep 0.3; }
-current_osd() { osd_text "$(ev 'global.display.get_current_monitor()')"; }
 held_pin_title() {
     with_win "$1" "const id = $ENGINE._state.openWindows[String(w.get_stable_sequence())].pins[$ENGINE.currentSetup.key];
         return $ENGINE.pinsFor($ENGINE.currentSetup.key).find(p => p.id === id)?.title ?? 'none'"
@@ -710,7 +927,6 @@ step "a new window the user grabs before it is placed is left alone, even with a
 close_win "Alpha two"
 sleep 1
 pids+=("$(open_app org.example.Alpha 'Alpha two')")
-sleep 0.5
 with_win "Alpha two" "global.display.emit('grab-op-begin', w, imports.gi.Meta.GrabOp.MOVING); return 'ok'" > /dev/null
 settle
 grep -a -q 'new org.example.Alpha "Alpha two" .*left alone, the user moved or resized it first' "$work/shell.log" &&

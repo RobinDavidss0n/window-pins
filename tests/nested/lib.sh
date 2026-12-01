@@ -88,9 +88,33 @@ press_keys() {
 # Press Super+KEY.
 super_key() { press_keys Super_L "$1"; }
 
+# Open test windows (see win.js) and wait until each is there, under its
+# first title. Starting a GTK app takes from a fraction of a second to
+# several seconds on a busy machine, so steps that act on a window, or wait
+# a fixed time for window-pins to place it, start counting from here.
 open_app() {
     gjs -m "$WP_HERE/win.js" "$@" > /dev/null 2>&1 &
-    echo $!
+    local pid=$! spec title titles=()
+    for spec in "${@:2}"; do
+        title=${spec%%@*}
+        titles+=("$title")
+    done
+    wait_windows "${titles[@]}"
+    echo $pid
+}
+
+# Wait until a window with each title exists (at most 20 s).
+wait_windows() {
+    local wanted
+    wanted=$(python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@")
+    local i
+    for i in $(seq 200); do
+        [[ $(ev "(() => { const t = global.display.list_all_windows().map(w => w.get_title());
+            return String($wanted.every(title => t.includes(title))); })()") == '"true"' ]] && return 0
+        sleep 0.1
+    done
+    echo "windows did not appear: $*" >&2
+    return 1
 }
 
 add_monitor() {
