@@ -123,9 +123,9 @@ Shortcuts:
 - **Super+Ctrl+Shift+P** puts the focused window on its pin, and shows
   "Put on its pin" or "No pin for this window".
 
-While the monitors are changing, the two put shortcuts do nothing and
-show "Monitors are changing"; the windows are put back once the layout
-has settled anyway.
+While the monitors are changing, the shortcuts do nothing and show
+"Monitors are changing": windows are where GNOME moved them for the
+moment, and are put back once the layout has settled anyway.
 
 ### Putting windows on their pins
 

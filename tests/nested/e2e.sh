@@ -95,6 +95,8 @@ EXT="Main.extensionManager.lookup('$WP_UUID').stateObj._impl"
 osd_text() {
     ev "(() => { const o = Main.osdWindowManager._osdWindows[$1]; return o.visible ? o._label.text : 'hidden'; })()"
 }
+# Text of the OSD on the monitor shown when no window is involved.
+current_osd() { osd_text "$(ev 'global.display.get_current_monitor()')"; }
 setup_name() { ev "$ENGINE.currentSetup.name"; }
 
 step "open two windows of one app; nothing is pinned, so they stay where GNOME put them"
@@ -539,6 +541,21 @@ ev "$EXT._pinFromShortcut()" > /dev/null
 expect_eq "OSD without a window to pin" "$(osd_text "$(ev 'global.display.get_current_monitor()')")" "\"Can't pin this window\""
 ev "$ENGINE.removePin($ENGINE.pinsFor($ENGINE.currentSetup.key).find(p => p.title === 'Alpha one').id)" > /dev/null
 
+step "Super+Ctrl+P while the monitors change pins nothing and says so"
+pin_key() { press_keys Super_L Control_L p; sleep 0.3; }
+pin_count() { ev "String($ENGINE._state.pins.length)"; }
+with_win "Alpha one" "w.activate(global.get_current_time()); return 'ok'" > /dev/null
+sleep 0.5
+pins_before=$(pin_count)
+gjs -m "$here/display.js" only Meta-0 > /dev/null
+expect_eq "monitors changing" "$(ev "String($ENGINE.settling)")" '"true"'
+pin_key
+expect_eq "OSD for Super+Ctrl+P while the monitors change" "$(current_osd)" '"Monitors are changing"'
+expect_eq "nothing pinned while the monitors change" "$(pin_count)" "$pins_before"
+settle
+gjs -m "$here/display.js" all > /dev/null
+settle
+
 # The shortcuts are pressed on a virtual keyboard, so their default keys in
 # the schema are what is tested. The only other pin of this setup now is
 # "Alpha two", with Exact title on and its window closed: "Alpha one" and
@@ -546,7 +563,6 @@ ev "$ENGINE.removePin($ENGINE.pinsFor($ENGINE.currentSetup.key).find(p => p.titl
 step "put windows on their pins: Super+Ctrl+Alt+P for all, Super+Ctrl+Shift+P for the focused one"
 put_all() { press_keys Super_L Control_L Alt_L p; sleep 0.3; }
 put_focused() { press_keys Super_L Control_L Shift_L p; sleep 0.3; }
-current_osd() { osd_text "$(ev 'global.display.get_current_monitor()')"; }
 held_pin_title() {
     with_win "$1" "const id = $ENGINE._state.openWindows[String(w.get_stable_sequence())].pins[$ENGINE.currentSetup.key];
         return $ENGINE.pinsFor($ENGINE.currentSetup.key).find(p => p.id === id)?.title ?? 'none'"

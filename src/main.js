@@ -106,6 +106,10 @@ export default class WindowPins {
     }
 
     _pinFromShortcut() {
+        if (this._engine.settling) {
+            this._showOsd(null, SETTLING_LABEL);
+            return;
+        }
         const {win, result} = this._pinFocused();
         const label = !result ? "Can't pin this window" : result.moved ? 'Pin moved' : 'Pinned';
         this._showOsd(result ? win.get_monitor() : null, label);
