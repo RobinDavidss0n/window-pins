@@ -337,6 +337,16 @@ saved_spot() {
     with_win "$1" "const s = $ENGINE._state.openWindows[String(w.get_stable_sequence())].spots[${2:-$ENGINE.currentSetup.key}];
         return s ? JSON.stringify([s.rect.x, s.rect.y, s.rect.width, s.rect.height, s.maximized]) : 'none'"
 }
+# Whether the window's saved spot in this setup is where the window is.
+saved_where_it_is() {
+    with_win "$1" "const s = $ENGINE._state.openWindows[String(w.get_stable_sequence())].spots[$ENGINE.currentSetup.key];
+        if (!s) return 'no spot';
+        const a = global.workspace_manager.get_active_workspace().get_work_area_for_monitor(w.get_monitor());
+        const r = w.get_frame_rect();
+        const saved = [s.rect.x + a.x, s.rect.y + a.y, s.rect.width, s.rect.height, s.maximized].join(' ');
+        const now = [r.x, r.y, r.width, r.height, w.get_maximize_flags()].join(' ');
+        return saved === now ? 'yes' : 'saved ' + saved + ', is at ' + now"
+}
 # Wait (at most 10 s) until a command prints the expected text.
 wait_for() {
     local expected=$1
@@ -391,6 +401,36 @@ grep -a -q -E '"Paused tile" (moved off its spot|did not stay)' <<< "$paused_log
     { echo "   FAIL: placed again or given up while its app was stopped"; fails=$((fails + 1)); } ||
     echo "   ok: not placed again or given up while its app was stopped"
 close_win "Paused tile"
+sleep 1
+
+# Monitor A goes away with a tiled window on its hidden workspace 1, its
+# app stopped: GNOME moves the window to B, but reports the frame its app
+# drew on A until the app draws it again.
+step "a window GNOME moves off a monitor that goes away is saved in the new setup once drawn there and shown"
+lost_pid=$(open_app org.example.Lost 'Lost tile')
+pids+=("$lost_pid")
+settle
+move "Lost tile" 300 300 500 400
+focus "Lost tile"
+super_key Left
+sleep 1.5
+with_win "Lost tile" "w.change_workspace_by_index(1, false); return 'ok'" > /dev/null
+sleep 1
+lost_tiled=$(frame_flags "Lost tile")
+expect_eq "tiled to the left half of A, maximized vertically" "${lost_tiled:0:3}${lost_tiled: -2}" '"0 2"'
+kill -STOP "$lost_pid"
+gjs -m "$here/display.js" only Meta-1 > /dev/null
+settle 4
+expect_eq "setup" "$(setup_name)" '"1 monitor (2)"'
+expect_eq "nothing saved for it in the new setup yet" "$(saved_spot 'Lost tile')" '"none"'
+kill -CONT "$lost_pid"
+show_workspace 1
+wait_for '"yes"' saved_where_it_is "Lost tile"
+expect_eq "saved where it is once drawn and shown" "$(saved_where_it_is 'Lost tile')" '"yes"'
+show_workspace 0
+gjs -m "$here/display.js" all > /dev/null
+settle
+close_win "Lost tile"
 sleep 1
 
 # A window sent to a spot on hidden workspace 1 whose client is stopped

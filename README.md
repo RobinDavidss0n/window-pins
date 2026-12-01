@@ -173,6 +173,22 @@ window was on top of which is remembered too: after the windows are put
 back, they are raised in that order, so overlapping windows end up
 stacked as before. The focus does not change.
 
+After a monitor change, where a window is counts only once it has
+settled: the windows of steps 1 and 2 once they are checked on their
+spot (see below), the others once they have been on the workspace that
+is shown without moving for a second. GNOME moves windows off monitors
+that went away, but a Wayland app draws its window at the new place
+only later, on a hidden workspace often only once that workspace is
+shown, and until then GNOME reports where the window was before. Where
+a window that has not settled is, is never remembered: not when it
+moves, not when the monitors change again, and not when it closes. Nor
+is a maximized window whose frame does not fill its work area in the
+direction it is maximized in. One case still slips through: a window on
+the shown workspace that window-pins left alone, whose app does not
+draw it again after GNOME moved it. GNOME offers extensions no way to
+see that such a move still waits for the app, so after a quiet second
+it is remembered where GNOME reports it.
+
 A window tiled to half of a monitor (Super+Left/Right, or dragged to
 the edge) comes back on that half, maximized vertically. GNOME offers
 extensions no way to put a window in its edge-tile mode, so it is not

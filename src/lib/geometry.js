@@ -115,6 +115,12 @@ export function sameRect(a, b, tolerance = 2) {
         Math.abs(a.height - b.height) <= tolerance;
 }
 
+/** How far a frame that has arrived may be off: its position, and its
+ * size (terminals and some editors round their size to whole character
+ * cells). */
+const POSITION_TOLERANCE = 2;
+const SIZE_TOLERANCE = 16;
+
 /**
  * Whether a window's frame has arrived at a requested rect: the position
  * within 2 px, the size within 16 px (terminals and some editors round
@@ -125,10 +131,33 @@ export function sameRect(a, b, tolerance = 2) {
  * @returns {boolean}
  */
 export function landedAt(frame, target) {
-    return Math.abs(frame.x - target.x) <= 2 &&
-        Math.abs(frame.y - target.y) <= 2 &&
-        Math.abs(frame.width - target.width) <= 16 &&
-        Math.abs(frame.height - target.height) <= 16;
+    return Math.abs(frame.x - target.x) <= POSITION_TOLERANCE &&
+        Math.abs(frame.y - target.y) <= POSITION_TOLERANCE &&
+        Math.abs(frame.width - target.width) <= SIZE_TOLERANCE &&
+        Math.abs(frame.height - target.height) <= SIZE_TOLERANCE;
+}
+
+/**
+ * Whether a window's frame fills its work area in the directions it is
+ * maximized in, within landedAt's tolerance. Right after a monitor change
+ * Mutter can report a window maximized on its new monitor while its frame
+ * is still the one its app drew on the old one: such a frame does not
+ * fill the work area.
+ *
+ * @param {Rect} frame
+ * @param {number} maximized Meta.MaximizeFlags
+ * @param {Rect} area work area of the window's monitor
+ * @returns {boolean}
+ */
+export function fitsMaximized(frame, maximized, area) {
+    const fills = (position, size, areaPosition, areaSize) =>
+        Math.abs(position - areaPosition) <= POSITION_TOLERANCE &&
+        Math.abs(size - areaSize) <= SIZE_TOLERANCE;
+    if ((maximized & MAXIMIZED_VERTICALLY) && !fills(frame.y, frame.height, area.y, area.height))
+        return false;
+    if ((maximized & MAXIMIZED_HORIZONTALLY) && !fills(frame.x, frame.width, area.x, area.width))
+        return false;
+    return true;
 }
 
 /**
