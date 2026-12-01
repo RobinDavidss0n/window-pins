@@ -98,6 +98,7 @@ osd_text() {
 # Text of the OSD on the monitor shown when no window is involved.
 current_osd() { osd_text "$(ev 'global.display.get_current_monitor()')"; }
 setup_name() { ev "$ENGINE.currentSetup.name"; }
+focus() { with_win "$1" "w.activate(global.get_current_time()); return 'ok'" > /dev/null; sleep 0.5; }
 
 step "open two windows of one app; nothing is pinned, so they stay where GNOME put them"
 pids+=("$(open_app org.example.Alpha 'Alpha one' 'Alpha two@300=Alpha two')")
@@ -224,7 +225,7 @@ restore_log=$(tail -n +"$((log_mark + 1))" "$work/shell.log")
 grep -a -q '"Tile hidden" is on a hidden workspace' <<< "$restore_log" &&
     echo "   ok: the wait is held back for the hidden workspace" ||
     { echo "   FAIL: no held-back wait logged"; fails=$((fails + 1)); }
-grep -a -q '"Tile hidden" did not reach its spot' <<< "$restore_log" &&
+grep -a -q -E '"Tile hidden" (moved off its spot|did not stay)' <<< "$restore_log" &&
     { echo "   FAIL: the wait timed out while its workspace was hidden"; fails=$((fails + 1)); } ||
     echo "   ok: no timeout while its workspace was hidden"
 show_workspace 1
@@ -321,7 +322,7 @@ expect_eq "where the hidden window was moved is not recorded" "$(saved_rect 'Ste
 restore_log=$(tail -n +"$((log_mark + 1))" "$work/shell.log")
 for title in "Steady shown" "Steady hidden"; do
     expect_eq "\"$title\" placed again once" \
-        "$(grep -a -c "\"$title\" is not on its spot" <<< "$restore_log")" 1
+        "$(grep -a -c "\"$title\" moved off its spot" <<< "$restore_log")" 1
     grep -a -q "\"$title\" is on its spot after placing it again" <<< "$restore_log" &&
         echo "   ok: \"$title\" confirmed on its spot" ||
         { echo "   FAIL: \"$title\" not confirmed on its spot"; fails=$((fails + 1)); }
@@ -329,6 +330,67 @@ done
 show_workspace 0
 close_win "Steady shown"
 close_win "Steady hidden"
+sleep 1
+
+# The saved spot of a window in a setup, read back.
+saved_spot() {
+    with_win "$1" "const s = $ENGINE._state.openWindows[String(w.get_stable_sequence())].spots[${2:-$ENGINE.currentSetup.key}];
+        return s ? JSON.stringify([s.rect.x, s.rect.y, s.rect.width, s.rect.height, s.maximized]) : 'none'"
+}
+# Wait (at most 10 s) until a command prints the expected text.
+wait_for() {
+    local expected=$1
+    shift
+    for _ in $(seq 100); do
+        [[ $("$@") == "$expected" ]] && return
+        sleep 0.1
+    done
+}
+
+# A Wayland app moves and resizes its window only when it draws it again.
+# The app is stopped while monitor B comes back, so the restore's move to
+# its half waits for it far longer than the check's second of quiet; B
+# goes off and on again meanwhile.
+step "a window whose app answers the move late lands on its half, maximized vertically, and is saved so"
+paused_pid=$(open_app org.example.Paused 'Paused tile')
+pids+=("$paused_pid")
+settle
+move "Paused tile" 2300 300 500 400
+focus "Paused tile"
+super_key Left
+sleep 1.5
+paused_tiled=$(frame_flags "Paused tile")
+expect_eq "tiled to the left half of B" "$paused_tiled" '"1 1920 0 640 1024 2"'
+gjs -m "$here/display.js" only Meta-0 > /dev/null
+settle
+with_win "Paused tile" "w.unmaximize(); return 'ok'" > /dev/null
+sleep 0.5
+move "Paused tile" 300 300 500 400
+sleep 1
+expect_eq "untiled in 'A only'" "$(frame_flags 'Paused tile')" '"0 300 300 500 400 0"'
+log_mark=$(wc -l < "$work/shell.log")
+kill -STOP "$paused_pid"
+gjs -m "$here/display.js" all > /dev/null
+settle 5
+docked_key=$(ev "$ENGINE.currentSetup.key")
+gjs -m "$here/display.js" only Meta-0 > /dev/null
+settle
+expect_eq "its spot in '2 monitors' is still its half" "$(saved_spot 'Paused tile' "$docked_key")" '"[0,0,640,1024,2]"'
+gjs -m "$here/display.js" all > /dev/null
+settle 5
+kill -CONT "$paused_pid"
+wait_for "$paused_tiled" frame_flags "Paused tile"
+expect_eq "on its half, maximized vertically, once its app draws it" "$(frame_flags 'Paused tile')" "$paused_tiled"
+wait_for '"[0,0,640,1024,2]"' saved_spot "Paused tile"
+expect_eq "saved on its half, maximized vertically" "$(saved_spot 'Paused tile')" '"[0,0,640,1024,2]"'
+paused_log=$(tail -n +"$((log_mark + 1))" "$work/shell.log")
+grep -a -q '"Paused tile" never moved to its spot' <<< "$paused_log" &&
+    echo "   ok: logged that it never moved before B went off again" ||
+    { echo "   FAIL: no 'never moved' line"; fails=$((fails + 1)); }
+grep -a -q -E '"Paused tile" (moved off its spot|did not stay)' <<< "$paused_log" &&
+    { echo "   FAIL: placed again or given up while its app was stopped"; fails=$((fails + 1)); } ||
+    echo "   ok: not placed again or given up while its app was stopped"
+close_win "Paused tile"
 sleep 1
 
 # A window sent to a spot on hidden workspace 1 whose client is stopped
@@ -558,7 +620,6 @@ settle
 
 # Monitor B (index 1) has no top bar: its work area is the whole monitor.
 step "pinning where another pin is: it is pinned anyway, and Super+Ctrl+P and the menu item say so"
-focus() { with_win "$1" "w.activate(global.get_current_time()); return 'ok'" > /dev/null; sleep 0.5; }
 wait_osd_hidden() {
     for _ in $(seq 100); do
         [[ $(osd_text "$1") == '"hidden"' ]] && return

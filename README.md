@@ -193,6 +193,17 @@ still does not stay, it is left where it is. Until it is found on its
 spot, where it is is not remembered: a window closed before then leaves
 the spot it was sent to.
 
+A Wayland app moves and resizes its window only when it draws it again,
+which some apps do many seconds later, or only once the window's
+workspace is shown. Until the window has moved after window-pins moved
+it (or is on its spot), the check waits for the app, as long as it
+takes: the window is not placed again, not given up on, and not
+remembered where it is. A window to be maximized in one direction is
+maximized once it has arrived. The wait ends when the app draws the
+window, you grab it, the monitors change or it closes; a window whose
+app never draws it again stays where it is, and the spot it was sent to
+stays remembered.
+
 When a new window opens, window-pins waits until its title has settled
 (1 s without a change, at most 3 s after it is shown, because browsers and
 Electron apps change their title right after opening), so GNOME and other

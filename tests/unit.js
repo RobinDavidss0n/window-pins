@@ -592,16 +592,32 @@ test('monitor settler: one start and one settle per burst', () => {
     eq(events, ['start@0', 'settled@2900', 'start@2900', 'settled@4400']);
 });
 
-// A placed window as PlacementCheck sees it.
-function placed(t, {visible = true, atSpot: at = true, again = 'moved'} = {}) {
-    const w = {visible, at, again, events: [], placedAgain: 0};
-    w.check = new PlacementCheck(t, {
+// A window as PlacementCheck sees it: its frame, whether it is on the shown
+// workspace and on its spot. `request`: it was moved to `checkTarget`
+// ({maximizeLater}); left out: it was found on its spot; null: it was not
+// placed (settling after a monitor change). Placing it again puts its
+// frame on the target at once, unless `again` changes that.
+const checkTarget = {x: 1920, y: 0, width: 640, height: 1024};
+function placed(t, {
+    visible = true, atSpot: at = true, again = 'moved', frame = checkTarget, request, maximize = () => {},
+} = {}) {
+    const w = {visible, at, again, target: checkTarget, frame: {...frame}, events: [], placedAgain: 0};
+    const first = request === null ? null
+        : request === undefined ? {result: 'already-there', target: checkTarget, maximizeLater: 0}
+            : {result: 'moved', target: checkTarget, maximizeLater: request.maximizeLater ?? 0};
+    w.check = new PlacementCheck(t, first, {
+        frame: () => w.frame,
         isVisible: () => w.visible,
         isAtSpot: () => w.at,
         placeAgain: () => {
             w.placedAgain++;
             w.events.push(`again@${t.now}`);
-            return typeof w.again === 'function' ? w.again() : w.again;
+            const result = typeof w.again === 'function' ? w.again() : w.again;
+            return {result, target: checkTarget, maximizeLater: 0};
+        },
+        maximize: flags => {
+            w.events.push(`maximize ${flags}@${t.now}`);
+            maximize(flags);
         },
         onDeferred: () => w.events.push(`deferred@${t.now}`),
         onDone: outcome => w.events.push(`${outcome}@${t.now}`),
@@ -730,6 +746,143 @@ test('placement check: cancelled, it never checks or calls back', () => {
     w.check.changed();
     t.advance(500);
     w.check.cancel();
+    w.check.changed();
+    t.advance(10000);
+    eq(w.events, []);
+    eq(w.check.active, false);
+});
+
+// Waiting for the app: a Wayland app moves and resizes its window only when
+// it draws it again, at times many seconds later, or once its workspace is
+// shown.
+const away = {x: 300, y: 300, width: 500, height: 400};
+
+test('placement check: while the app has not moved the window it is neither checked nor placed again', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: {maximizeLater: 2}});
+    w.check.changed();
+    t.advance(10000);
+    w.check.changed(); // another workspace is shown and back
+    t.advance(10000);
+    eq(w.events, []);
+    eq([w.check.active, w.check.pending], [true, true]);
+});
+
+test('placement check: a window that lands late is maximized as its spot is, then confirmed', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: {maximizeLater: 2},
+        maximize: () => (w.at = true)});
+    w.check.changed();
+    t.advance(29000);
+    w.frame = {...w.target}; // the app draws it at last
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['maximize 2@29000', 'confirmed@30000']);
+    eq(w.check.pending, false);
+});
+
+test('placement check: a move that lands at once is not waited for, and is maximized at once', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, request: {maximizeLater: 2}, maximize: () => (w.at = true)});
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['maximize 2@0', 'confirmed@1000']);
+});
+
+test('placement check: a window already on its spot right after the request is not waited for', () => {
+    // A maximized window Mutter moved to another monitor at once.
+    const t = new FakeTimers();
+    const w = placed(t, {frame: {x: 1920, y: 0, width: 1280, height: 1024}, request: {}});
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['confirmed@1000']);
+});
+
+test('placement check: an app that moves the window elsewhere gets it placed again once', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: {}, again: () => {
+        w.frame = {...w.target};
+        w.at = true;
+        return 'moved';
+    }});
+    w.check.changed();
+    t.advance(3000);
+    w.frame = {...away, x: 600}; // the app draws it, but not on its spot
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['again@4000', 'confirmed@5000']);
+});
+
+test('placement check: placed again, it waits for the app again, and is given up when elsewhere again', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: {}});
+    w.check.changed();
+    w.frame = {...away, x: 600};
+    w.check.changed();
+    t.advance(1000);
+    eq(w.events, ['again@1000'], 'placed again:');
+    t.advance(20000);
+    eq(w.events, ['again@1000'], 'waiting for the app:');
+    w.frame = {...away, x: 700};
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['again@1000', 'missed@22000']);
+});
+
+test('placement check: changes seen while placing it again do not count for the new attempt', () => {
+    // Mutter emits position-changed and the like while the window is moved.
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: {}, again: () => {
+        w.check.changed();
+        return 'moved';
+    }});
+    w.check.changed();
+    w.frame = {...away, x: 600};
+    w.check.changed();
+    t.advance(30000);
+    eq(w.events, ['again@1000']);
+    eq(w.check.pending, true);
+});
+
+test('placement check: on a hidden workspace it waits for the app and for the workspace', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {visible: false, atSpot: false, frame: away, request: {maximizeLater: 2},
+        maximize: () => (w.at = true)});
+    w.check.changed();
+    t.advance(60000);
+    eq(w.events, ['deferred@0'], 'hidden, app not responding:');
+    w.visible = true;
+    w.check.changed(); // its workspace is shown; the app still does not respond
+    t.advance(60000);
+    eq(w.events, ['deferred@0'], 'shown, app not responding:');
+    w.frame = {...w.target};
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['deferred@0', 'maximize 2@120000', 'confirmed@121000']);
+});
+
+test('placement check: an app that responds while the workspace is hidden is checked once it is shown', () => {
+    const t = new FakeTimers();
+    const w = placed(t, {visible: false, frame: away, request: {}});
+    w.check.changed();
+    w.frame = {...w.target};
+    w.check.changed();
+    t.advance(60000);
+    eq(w.events, ['deferred@0']);
+    w.visible = true;
+    w.check.changed();
+    t.advance(5000);
+    eq(w.events, ['deferred@0', 'confirmed@61000']);
+});
+
+test('placement check: cancelled while waiting for the app, nothing happens when the window lands later', () => {
+    // The user grabs it, the monitors change, or it closes.
+    const t = new FakeTimers();
+    const w = placed(t, {atSpot: false, frame: away, request: {maximizeLater: 2}});
+    w.check.changed();
+    t.advance(5000);
+    w.check.cancel();
+    w.frame = {...w.target};
     w.check.changed();
     t.advance(10000);
     eq(w.events, []);
