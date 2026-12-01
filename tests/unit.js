@@ -131,10 +131,38 @@ test('relative and back gives the same rect', () => {
     eq(toAbsolute(rel, area), frame);
 });
 
-test('same-size area keeps a partly off-screen rect exactly', () => {
-    const rel = {x: -50, y: 10, width: 800, height: 600, areaWidth: 2560, areaHeight: 1408};
-    eq(toAbsolute(rel, {...area, x: 0}), {x: -50, y: 42, width: 800, height: 600});
-});
+// GNOME keeps a window inside the work area when it is moved, so a target
+// outside it could never be reached: the window would never be found on
+// its spot. Saved spots outside their work area come from frames GNOME
+// reported while a window's app had not drawn it yet after a monitor
+// change (y -32 under the top bar, a frame as wide as two monitors).
+for (const [name, rel, onArea, maximized, expected] of [
+    ['a rect partly left of the work area is moved inside it',
+        {x: -50, y: 10, width: 800, height: 600, areaWidth: 2560, areaHeight: 1408},
+        {x: 0, y: 32, width: 2560, height: 1408}, 0, {x: 0, y: 42, width: 800, height: 600}],
+    ['a rect above the work area (y -32, under the top bar) is moved down into it',
+        {x: 300, y: -32, width: 500, height: 400, areaWidth: 1920, areaHeight: 1048},
+        {x: 0, y: 32, width: 1920, height: 1048}, 0, {x: 300, y: 32, width: 500, height: 400}],
+    ['a rect past the right and bottom edges is moved back inside',
+        {x: 1700, y: 900, width: 500, height: 400, areaWidth: 1920, areaHeight: 1048},
+        {x: 0, y: 32, width: 1920, height: 1048}, 0, {x: 1420, y: 680, width: 500, height: 400}],
+    ['a rect wider than the work area gets its width, at its left edge',
+        {x: 200, y: 100, width: 4096, height: 800, areaWidth: 1536, areaHeight: 928},
+        {x: 0, y: 32, width: 1536, height: 928}, 0, {x: 0, y: 132, width: 1536, height: 800}],
+    ['a rect higher than the work area gets its height, at its top',
+        {x: 50, y: -32, width: 900, height: 1152, areaWidth: 1920, areaHeight: 1120},
+        {x: 0, y: 32, width: 1920, height: 1120}, 0, {x: 50, y: 32, width: 900, height: 1120}],
+    ['maximized vertically: an x past the right edge is moved inside',
+        {x: 1000, y: 0, width: 640, height: 1024, areaWidth: 1280, areaHeight: 1024},
+        {x: 1920, y: 0, width: 1280, height: 1024}, 2, {x: 2560, y: 0, width: 640, height: 1024}],
+    ['fully maximized: a normal size bigger than the work area is limited to it',
+        {x: 0, y: -32, width: 1920, height: 1080, areaWidth: 1920, areaHeight: 1048},
+        {x: 0, y: 32, width: 1920, height: 1048}, 3, {x: 0, y: 32, width: 1920, height: 1048}],
+]) {
+    test(`toAbsolute on a work area of the same size: ${name}`, () => {
+        eq(toAbsolute(rel, onArea, maximized), expected);
+    });
+}
 
 test('rect moves with the monitor to another position', () => {
     const rel = toRelative({x: 2000, y: 100, width: 800, height: 600}, area);

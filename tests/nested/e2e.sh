@@ -433,6 +433,15 @@ settle
 close_win "Lost tile"
 sleep 1
 
+# Whether the log since log_mark says the window was not found on its spot
+# at once: placed again, given up, or its move never answered.
+not_on_its_spot() {
+    tail -n +"$((log_mark + 1))" "$work/shell.log" |
+        grep -a -q -E "\"$1\" (moved off its spot|did not stay|never moved)" &&
+        { echo "   FAIL: not found on its spot at once"; fails=$((fails + 1)); } ||
+        echo "   ok: found on its spot at once"
+}
+
 # Spots saved from a stale frame hold another monitor's y and height.
 step "a half-tiled spot saved with a wrong height comes back on its half at the work area's height"
 pids+=("$(open_app org.example.Stale 'Stale tile')")
@@ -457,10 +466,64 @@ gjs -m "$here/display.js" all > /dev/null
 settle
 expect_eq "on its half at full height" "$(frame_flags 'Stale tile')" '"1 1920 0 640 1024 2"'
 expect_eq "saved at full height" "$(saved_spot 'Stale tile')" '"[0,0,640,1024,2]"'
-tail -n +"$((log_mark + 1))" "$work/shell.log" | grep -a -q -E '"Stale tile" (moved off its spot|is not on its spot|did not stay)' &&
-    { echo "   FAIL: not found on its spot at once"; fails=$((fails + 1)); } ||
-    echo "   ok: found on its spot at once"
+not_on_its_spot "Stale tile"
 close_win "Stale tile"
+sleep 1
+
+# GNOME keeps a window inside the work area, so a spot saved outside it
+# (from a frame GNOME reported before the app drew the window after a
+# monitor change) cannot be reached. The window goes where GNOME keeps it,
+# is found there, and that place is saved, so the spot heals.
+step "a spot above and taller than its work area comes back inside it, and is saved where it lands"
+pids+=("$(open_app org.example.Outside 'Outside spot')")
+settle
+move "Outside spot" 2300 300 500 400
+sleep 1
+docked_key=$(ev "$ENGINE.currentSetup.key")
+wait_for '"[380,300,500,400,0]"' saved_spot "Outside spot"
+expect_eq "saved on B" "$(saved_spot 'Outside spot')" '"[380,300,500,400,0]"'
+gjs -m "$here/display.js" only Meta-0 > /dev/null
+settle
+with_win "Outside spot" "const s = $ENGINE._state.openWindows[String(w.get_stable_sequence())].spots[$docked_key];
+    s.rect.y = -32; s.rect.height = 1100; return 'ok'" > /dev/null
+expect_eq "its spot in '2 monitors' made unreachable" "$(saved_spot 'Outside spot' "$docked_key")" \
+    '"[380,-32,500,1100,0]"'
+move "Outside spot" 300 300 500 400
+sleep 1
+log_mark=$(wc -l < "$work/shell.log")
+gjs -m "$here/display.js" all > /dev/null
+settle
+wait_for '"[380,0,500,1024,0]"' saved_spot "Outside spot"
+expect_eq "inside B's work area" "$(frame_flags 'Outside spot')" '"1 2300 0 500 1024 0"'
+expect_eq "saved where it is" "$(saved_spot 'Outside spot')" '"[380,0,500,1024,0]"'
+not_on_its_spot "Outside spot"
+close_win "Outside spot"
+sleep 1
+
+# Monitor A stays when B goes off and on, so the window is already where
+# GNOME would keep it when its spot above the top bar is restored.
+step "a window already where GNOME keeps a spot above the work area is found on it, and the spot is saved there"
+pids+=("$(open_app org.example.Top 'Top spot')")
+settle
+move "Top spot" 300 32 500 400
+sleep 1
+docked_key=$(ev "$ENGINE.currentSetup.key")
+wait_for '"[300,0,500,400,0]"' saved_spot "Top spot"
+expect_eq "saved at the top of A's work area" "$(saved_spot 'Top spot')" '"[300,0,500,400,0]"'
+gjs -m "$here/display.js" only Meta-0 > /dev/null
+settle
+with_win "Top spot" "const s = $ENGINE._state.openWindows[String(w.get_stable_sequence())].spots[$docked_key];
+    s.rect.y = -32; return 'ok'" > /dev/null
+expect_eq "its spot in '2 monitors' made unreachable" "$(saved_spot 'Top spot' "$docked_key")" \
+    '"[300,-32,500,400,0]"'
+log_mark=$(wc -l < "$work/shell.log")
+gjs -m "$here/display.js" all > /dev/null
+settle
+wait_for '"[300,0,500,400,0]"' saved_spot "Top spot"
+expect_eq "still at the top of A's work area" "$(frame_flags 'Top spot')" '"0 300 32 500 400 0"'
+expect_eq "saved where it is" "$(saved_spot 'Top spot')" '"[300,0,500,400,0]"'
+not_on_its_spot "Top spot"
+close_win "Top spot"
 sleep 1
 
 # A window sent to a spot on hidden workspace 1 whose client is stopped
