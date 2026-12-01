@@ -556,6 +556,76 @@ settle
 gjs -m "$here/display.js" all > /dev/null
 settle
 
+# Monitor B (index 1) has no top bar: its work area is the whole monitor.
+step "pinning where another pin is: it is pinned anyway, and Super+Ctrl+P and the menu item say so"
+focus() { with_win "$1" "w.activate(global.get_current_time()); return 'ok'" > /dev/null; sleep 0.5; }
+wait_osd_hidden() {
+    for _ in $(seq 100); do
+        [[ $(osd_text "$1") == '"hidden"' ]] && return
+        sleep 0.1
+    done
+}
+remove_pin_of() {
+    ev "$ENGINE.removePin($ENGINE.pinsFor($ENGINE.currentSetup.key).find(p => p.title === '$1').id)" > /dev/null
+}
+menu_pin() {
+    ev "(() => { const i = Main.panel.statusArea['$WP_UUID']; i.menu.open(false);
+      i._pinItem.activate(null); i.menu.close(false); return 'ok'; })()" > /dev/null
+    sleep 0.3
+}
+pids+=("$(open_app org.example.Spot 'Spot one' 'Spot two' 'Spot three')")
+pids+=("$(open_app org.example.Other 'Other one')")
+settle
+for title in "Other one" "Spot one" "Spot two"; do move "$title" 2000 100 500 400; done
+move "Spot three" 2100 150 500 400
+sleep 1
+focus "Other one"
+pin_key
+expect_eq "OSD for the first pin at a place" "$(osd_text 1)" '"Pinned"'
+wait_osd_hidden 1
+pin_key
+expect_eq "OSD for moving a pin where only it is" "$(osd_text 1)" '"Pin moved"'
+wait_osd_hidden 1
+focus "Spot one"
+pin_key
+expect_eq "OSD for a pin where another app's pin is" "$(osd_text 1)" \
+    '"Pinned · same place as the org.example.Other pin"'
+wait_osd_hidden 1
+focus "Spot two"
+pin_key
+expect_eq "OSD for a pin where two other pins are" "$(osd_text 1)" '"Pinned · same place as 2 other pins"'
+expect_eq "all three pinned" \
+    "$(ev "$ENGINE.pinsFor($ENGINE.currentSetup.key).map(p => p.title)
+        .filter(t => /^(Spot|Other) /.test(t)).sort().join(',')")" \
+    '"Other one,Spot one,Spot two"'
+wait_osd_hidden 1
+remove_pin_of "Other one"
+pin_key
+expect_eq "OSD for a pin moved where a pin of the same app is" "$(osd_text 1)" \
+    '"Pin moved · same place as the \"Spot one\" pin"'
+wait_osd_hidden 1
+focus "Spot three"
+pin_key
+expect_eq "OSD for a pin overlapping others" "$(osd_text 1)" '"Pinned"'
+wait_osd_hidden 1
+focus "Spot three"
+menu_pin
+expect_eq "no OSD from the menu item where no other pin is" "$(osd_text 1)" '"hidden"'
+move "Spot three" 2000 100 500 400
+sleep 1
+focus "Spot three"
+menu_pin
+expect_eq "OSD from the menu item where other pins are" "$(osd_text 1)" \
+    '"Pin moved · same place as 2 other pins"'
+wait_osd_hidden 1
+
+for title in "Spot one" "Spot two" "Spot three"; do
+    remove_pin_of "$title"
+    close_win "$title"
+done
+close_win "Other one"
+sleep 1
+
 # The shortcuts are pressed on a virtual keyboard, so their default keys in
 # the schema are what is tested. The only other pin of this setup now is
 # "Alpha two", with Exact title on and its window closed: "Alpha one" and

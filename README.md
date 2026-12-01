@@ -102,7 +102,9 @@ The pin icon in the top bar opens the menu:
   rename it. An empty name gives back the default.
 - **Pin this window here** pins the focused window at its current place,
   for the current setup. Pinning a window that already has a pin in this
-  setup moves that pin.
+  setup moves that pin. When another pin of this setup is at the same
+  place, the window is pinned anyway (two windows may share a place on
+  purpose), and an OSD says so, as for Super+Ctrl+P below.
 - **Put windows on their pins** puts every open window that has a pin in
   this setup on it (see "Putting windows on their pins" below). Windows
   without a pin here are not touched.
@@ -116,7 +118,15 @@ The pin icon in the top bar opens the menu:
 Shortcuts:
 
 - **Super+Ctrl+P** pins the focused window here, like the menu item, and
-  briefly shows "Pinned", "Pin moved" or "Can't pin this window".
+  briefly shows "Pinned", "Pin moved" or "Can't pin this window". When
+  another pin of this setup is at the same place, it adds which: "Pinned ·
+  same place as the Clockify pin" (the other pin's app, or its title when
+  it is a pin of the same app), or "Pin moved · same place as 2 other
+  pins". The same place is the same monitor and workspace (a pin on all
+  workspaces shares any), and the same frame within 2 px, as the window
+  gets it there: two maximized windows share their place, windows that
+  overlap or sit on the two halves of a monitor do not. The window's own
+  pin does not count.
 - **Super+Ctrl+Alt+P** puts every window that has a pin in this setup on
   it, like the menu item, and shows "Put 3 windows on their pins" (the
   number of windows) or "No pinned windows here".
@@ -244,8 +254,9 @@ gsettings --schemadir ~/.local/share/gnome-shell/extensions/window-pins@robindav
 ## Development
 
 - `make test` runs the tests of the decision logic (setup keys, matching
-  windows to pins and closed windows, rect conversion, settle timing,
-  checking placed windows, state pruning), which has no GNOME Shell
+  windows to pins and closed windows, pins at the same place, OSD texts,
+  rect conversion, settle timing, checking placed windows, state
+  pruning), which has no GNOME Shell
   imports, with `gjs`.
 - `make test-nested` runs an end-to-end check in a headless GNOME Shell
   on its own D-Bus session, with virtual monitors turned on and off and

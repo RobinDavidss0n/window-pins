@@ -9,7 +9,9 @@
 // where it is is not recorded. Apart from that it is never corrected:
 // moves by the user, GNOME or other extensions are recorded, not undone.
 
-import {decideNewWindow, exactTitlePinsSkipped, planPins, planRestore} from '../lib/matching.js';
+import {
+    decideNewWindow, exactTitlePinsSkipped, pinsSharingPlace, planPins, planRestore,
+} from '../lib/matching.js';
 import {defaultSetupName} from '../lib/setup.js';
 import {
     addClosedEntries, closeStaleOpenWindows, heldPinIds, newPinId, normalizeState, pruneState,
@@ -614,10 +616,14 @@ export class Engine {
     /**
      * Pin a window where it is now, in the current setup. A window that
      * already holds a pin in this setup moves that pin instead of getting
-     * a second one.
+     * a second one. Another pin may be at the same place: two windows can
+     * share a place on purpose, so it is pinned anyway, and the other pins
+     * there are returned.
      *
-     * @returns {{pin: object, moved: boolean}|null} the pin, and whether an
-     *   existing pin was moved; null when the window cannot be pinned
+     * @returns {{pin: object, moved: boolean, samePlace: object[]}|null}
+     *   the pin, whether an existing pin was moved, and the other pins of
+     *   this setup at the same place (see pinsSharingPlace); null when the
+     *   window cannot be pinned
      */
     pinWindow(win) {
         if (!win || this._settler.settling || !isTrackable(win))
@@ -651,10 +657,14 @@ export class Engine {
             mem.pins[setupKey] = pin.id;
         }
         mem.spots[setupKey] = {...spot, at: now};
+        const workAreas = Object.fromEntries(this._layout.monitors.map(m => [m.id, m.workArea]));
+        const samePlace = pinsSharingPlace(pin, this._pinsFor(setupKey), workAreas, pin.id);
+        const others = samePlace.map(p => `${p.wmClass} "${p.title}"`).join(', ');
         this._log.debug(`${moved ? 'moved the pin of' : 'pinned'} ${describeWindow(win)} at ` +
-            `${describeSpot(spot, this._layout)} in setup "${this.currentSetup.name}"`);
+            `${describeSpot(spot, this._layout)} in setup "${this.currentSetup.name}"` +
+            `${others ? `, same place as the pins of ${others}` : ''}`);
         this._saveNow();
-        return {pin, moved};
+        return {pin, moved, samePlace};
     }
 
     /**

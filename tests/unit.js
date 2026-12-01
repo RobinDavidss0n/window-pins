@@ -7,9 +7,10 @@ import {assignMonitorIds, defaultSetupName, logicalMonitorId, monitorBaseId, set
 import {atSpot, landedAt, sameRect, toAbsolute, toRelative} from '../src/lib/geometry.js';
 import {isAppWindow} from '../src/lib/filter.js';
 import {
-    assignPins, chooseClosedSpot, decideNewWindow, exactTitlePinsSkipped, planPins, planRestore,
-    titleSimilarity, titlesAlike,
+    assignPins, chooseClosedSpot, decideNewWindow, exactTitlePinsSkipped, pinsSharingPlace, planPins,
+    planRestore, titleSimilarity, titlesAlike,
 } from '../src/lib/matching.js';
+import {pinnedLabel} from '../src/lib/labels.js';
 import {MonitorSettler, PlacementCheck, QuietTimer} from '../src/lib/timing.js';
 import {
     CLOSED_MAX_AGE_MS, addClosedEntries, closeStaleOpenWindows, emptyState, heldPinIds, newPinId,
@@ -146,6 +147,25 @@ test('other area size scales and clamps', () => {
     const big = {x: 0, y: 0, width: 3000, height: 2000, areaWidth: 1000, areaHeight: 1000};
     eq(toAbsolute(big, {x: 0, y: 0, width: 1200, height: 900}), {x: 0, y: 0, width: 1200, height: 900});
 });
+
+for (const [name, rel, onArea, maximized, expected] of [
+    ['maximized vertically: x and width from the rect, y and height from the work area',
+        {x: 0, y: 100, width: 640, height: 700, areaWidth: 1280, areaHeight: 1024},
+        {x: 1920, y: 0, width: 1280, height: 1024}, 2, {x: 1920, y: 0, width: 640, height: 1024}],
+    ['maximized horizontally: y and height from the rect, x and width from the work area',
+        {x: 300, y: 200, width: 900, height: 500, areaWidth: 1280, areaHeight: 1024},
+        {x: 1920, y: 0, width: 1280, height: 1024}, 1, {x: 1920, y: 200, width: 1280, height: 500}],
+    ['maximized vertically on a work area of another size: x and width scaled',
+        {x: 640, y: 50, width: 640, height: 900, areaWidth: 1280, areaHeight: 1024},
+        {x: 0, y: 32, width: 1920, height: 1048}, 2, {x: 960, y: 32, width: 960, height: 1048}],
+    ['fully maximized: the rect is its normal size and is kept',
+        {x: 80, y: 68, width: 800, height: 600, areaWidth: 2560, areaHeight: 1408},
+        area, 3, {x: 2000, y: 100, width: 800, height: 600}],
+]) {
+    test(`toAbsolute: ${name}`, () => {
+        eq(toAbsolute(rel, onArea, maximized), expected);
+    });
+}
 
 test('sameRect tolerance', () => {
     eq(sameRect({x: 0, y: 0, width: 10, height: 10}, {x: 2, y: -2, width: 12, height: 8}), true);
@@ -413,6 +433,87 @@ test('put on pins: a removed held pin falls back to matching', () => {
     const pins = [pin('b', 'chrome', 'Cal')];
     eq(pinsOf(planPins([win('1', 'chrome', 'Mail', 'gone')], pins)), [['1', 'b']]);
 });
+
+// Monitor A has the top bar; B is right of it.
+const workAreas = {
+    A: {x: 0, y: 32, width: 1920, height: 1048},
+    B: {x: 1920, y: 0, width: 1280, height: 1024},
+};
+const placeOn = (over = {}) => ({
+    monitor: 'A', workspace: 1, maximized: 0, fullscreen: false,
+    ...over,
+    rect: {x: 100, y: 100, width: 800, height: 600, areaWidth: 1920, areaHeight: 1048, ...over.rect},
+});
+const leftHalf = {x: 0, y: 0, width: 960, height: 1048};
+
+for (const [name, spotOver, pinOver, same] of [
+    ['a pin with the same rect, monitor and workspace shares the place', {}, {}, true],
+    ['a rect within 2 px in every direction is the same place', {},
+        {rect: {x: 102, y: 98, width: 802, height: 598}}, true],
+    ['a rect 3 px off is another place', {}, {rect: {x: 103}}, false],
+    ['an overlapping pin is another place', {}, {rect: {x: 300}}, false],
+    ['a pin on another monitor is another place', {}, {monitor: 'B'}, false],
+    ['a pin on another workspace is another place', {}, {workspace: 2}, false],
+    ['a pin on all workspaces shares the place on any workspace', {}, {workspace: -1}, true],
+    ['a window on all workspaces shares the place of a pin on any workspace', {workspace: -1},
+        {workspace: 2}, true],
+    ['a pin saved on a work area of another size is compared at this size', {},
+        {rect: {x: 200, y: 200, width: 1600, height: 1200, areaWidth: 3840, areaHeight: 2096}}, true],
+    ['the other half of a monitor is another place', {maximized: 2, rect: leftHalf},
+        {maximized: 2, rect: {...leftHalf, x: 960}}, false],
+    ['maximized vertically on the same half is the same place, whatever height was saved',
+        {maximized: 2, rect: leftHalf}, {maximized: 2, rect: {...leftHalf, y: 200, height: 500}}, true],
+    ['maximized horizontally on the same band is the same place, whatever width was saved',
+        {maximized: 1, rect: {x: 0, y: 0, width: 1920, height: 524}},
+        {maximized: 1, rect: {x: 300, y: 0, width: 900, height: 524}}, true],
+    ['two fully maximized pins share the place, whatever their normal size', {maximized: 3},
+        {maximized: 3, rect: {x: 500, width: 300}}, true],
+    ['a fully maximized pin and one at its normal size are different places', {maximized: 3}, {}, false],
+    ['two fullscreen pins on one monitor share the place', {fullscreen: true},
+        {fullscreen: true, rect: {x: 500}}, true],
+    ['a fullscreen pin and one that is not are different places', {fullscreen: true}, {}, false],
+]) {
+    test(`same place: ${name}`, () => {
+        const other = {id: 'other', wmClass: 'app', title: 't', setupKey: 'S', ...placeOn(pinOver)};
+        eq(pinsSharingPlace(placeOn(spotOver), [other], workAreas).map(p => p.id), same ? ['other'] : []);
+    });
+}
+
+test('same place: the window\'s own pin does not count; every other pin there does, in order', () => {
+    const at = id => ({id, wmClass: 'app', title: id, setupKey: 'S', ...placeOn()});
+    const pins = [at('one'), at('own'), {...at('elsewhere'), ...placeOn({rect: {x: 900}})}, at('two')];
+    eq(pinsSharingPlace(placeOn(), pins, workAreas, 'own').map(p => p.id), ['one', 'two']);
+    eq(pinsSharingPlace(placeOn(), [at('own')], workAreas, 'own'), []);
+    eq(pinsSharingPlace(placeOn(), [], workAreas), []);
+});
+
+// --- labels.js --------------------------------------------------------------
+
+const clockify = {wmClass: 'chrome-clockify', appName: 'Clockify', title: 'Clockify'};
+const inbox = {wmClass: 'chrome', appName: 'Google Chrome', title: 'Inbox - Gmail'};
+for (const [name, args, expected] of [
+    ['pinned where no other pin is', {moved: false, samePlace: []}, 'Pinned'],
+    ['pin moved where no other pin is', {moved: true, samePlace: []}, 'Pin moved'],
+    ['pinned where a pin of another app is: named by its app',
+        {moved: false, samePlace: [clockify]}, 'Pinned · same place as the Clockify pin'],
+    ['pin moved where a pin of another app is',
+        {moved: true, samePlace: [clockify]}, 'Pin moved · same place as the Clockify pin'],
+    ['pinned where a pin of the same app is: named by its title',
+        {moved: false, samePlace: [inbox]}, 'Pinned · same place as the "Inbox - Gmail" pin'],
+    ['a long title is shortened',
+        {moved: false, samePlace: [{...inbox, title: 'Gmail - Inbox (12) - someone@example.org - Example AB e-post'}]},
+        'Pinned · same place as the "Gmail - Inbox (12) - someone@…" pin'],
+    ['a pin of the same app without a title is named by its app',
+        {moved: false, samePlace: [{...inbox, title: ''}]}, 'Pinned · same place as the Google Chrome pin'],
+    ['pinned where two other pins are', {moved: false, samePlace: [clockify, inbox]},
+        'Pinned · same place as 2 other pins'],
+    ['pin moved where three other pins are', {moved: true, samePlace: [clockify, inbox, clockify]},
+        'Pin moved · same place as 3 other pins'],
+]) {
+    test(`pinned label: ${name}`, () => {
+        eq(pinnedLabel({wmClass: 'chrome', ...args}), expected);
+    });
+}
 
 // --- timing.js --------------------------------------------------------------
 

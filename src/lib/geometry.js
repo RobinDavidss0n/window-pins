@@ -26,6 +26,11 @@ export function toRelative(frame, area) {
     };
 }
 
+/** Meta.MaximizeFlags: maximized horizontally, vertically, or both. */
+export const MAXIMIZED_HORIZONTALLY = 1;
+export const MAXIMIZED_VERTICALLY = 2;
+export const MAXIMIZED_BOTH = 3;
+
 function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
 }
@@ -38,11 +43,18 @@ function clamp(value, min, max) {
  * (other resolution or scale, panel shown or hidden), it is scaled to the
  * new size and kept inside the work area.
  *
+ * A window maximized in one direction only spans the work area in that
+ * direction, so there the work area counts, not the rect (GNOME's half
+ * tiling is vertical maximize at half the width). A fully maximized
+ * window's rect is its normal size, for when it is unmaximized, and is
+ * kept.
+ *
  * @param {RelRect} rel
  * @param {Rect} area
+ * @param {number} [maximized] Meta.MaximizeFlags of the spot
  * @returns {Rect}
  */
-export function toAbsolute(rel, area) {
+export function toAbsolute(rel, area, maximized = 0) {
     let {x, y, width, height} = rel;
     const sameSize = rel.areaWidth === area.width && rel.areaHeight === area.height;
     if (!sameSize) {
@@ -61,7 +73,30 @@ export function toAbsolute(rel, area) {
         x = clamp(x, 0, area.width - width);
         y = clamp(y, 0, area.height - height);
     }
-    return {x: area.x + x, y: area.y + y, width, height};
+    const rect = {x: area.x + x, y: area.y + y, width, height};
+    if (maximized === MAXIMIZED_VERTICALLY) {
+        rect.y = area.y;
+        rect.height = area.height;
+    } else if (maximized === MAXIMIZED_HORIZONTALLY) {
+        rect.x = area.x;
+        rect.width = area.width;
+    }
+    return rect;
+}
+
+/**
+ * The frame a window takes up on a spot, in stage coordinates: the whole
+ * work area when fully maximized, otherwise as toAbsolute. Not for
+ * fullscreen spots, whose frame is the whole monitor.
+ *
+ * @param {{rect: RelRect, maximized: number}} spot
+ * @param {Rect} area work area of the spot's monitor
+ * @returns {Rect}
+ */
+export function spotFrame(spot, area) {
+    if (spot.maximized === MAXIMIZED_BOTH)
+        return {x: area.x, y: area.y, width: area.width, height: area.height};
+    return toAbsolute(spot.rect, area, spot.maximized);
 }
 
 /**
@@ -95,9 +130,6 @@ export function landedAt(frame, target) {
         Math.abs(frame.width - target.width) <= 16 &&
         Math.abs(frame.height - target.height) <= 16;
 }
-
-/** Meta.MaximizeFlags.BOTH: maximized in both directions. */
-const MAXIMIZED_BOTH = 3;
 
 /**
  * Whether a window is at the spot it was placed on: on the spot's monitor,

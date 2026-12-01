@@ -6,6 +6,8 @@
 // maximized the Meta.MaximizeFlags bits (0 none, 1 horizontal, 2 vertical,
 // 3 both).
 
+import {sameRect, spotFrame} from './geometry.js';
+
 function titleWords(title) {
     return (title ?? '').toLowerCase().split(/[\s\-–—|·:,;()[\]{}<>"']+/).filter(Boolean);
 }
@@ -214,6 +216,34 @@ export function planPins(windows, pins, held = new Set()) {
     for (const [key, pin] of assignPins(unmatched, pins, taken))
         result.set(key, pin);
     return windows.filter(w => result.has(w.key)).map(w => ({key: w.key, pin: result.get(w.key)}));
+}
+
+/**
+ * The pins that put their window in the same place as `spot`: on the same
+ * monitor and workspace (a pin or spot on all workspaces shares any), and
+ * taking up the same frame within sameRect's tolerance, as the window
+ * gets it (see spotFrame: the whole work area when fully maximized, the
+ * work area's height for a half-tiled window), or both fullscreen.
+ * Windows that overlap, or sit on the two halves of a monitor, are not in
+ * the same place.
+ *
+ * @param {object} spot
+ * @param {Array<object>} pins pins of the setup
+ * @param {{[monitorId: string]: {x: number, y: number, width: number, height: number}}} workAreas
+ *   work areas of the setup's monitors
+ * @param {string|null} exceptId a pin to leave out (the window's own)
+ * @returns {Array<object>} in the order of `pins`
+ */
+export function pinsSharingPlace(spot, pins, workAreas, exceptId = null) {
+    const area = workAreas[spot.monitor];
+    if (!area)
+        return [];
+    const frame = spotFrame(spot, area);
+    return pins.filter(p => p.id !== exceptId &&
+        p.monitor === spot.monitor &&
+        (p.workspace < 0 || spot.workspace < 0 || p.workspace === spot.workspace) &&
+        p.fullscreen === spot.fullscreen &&
+        (spot.fullscreen || sameRect(spotFrame(p, area), frame)));
 }
 
 /**
